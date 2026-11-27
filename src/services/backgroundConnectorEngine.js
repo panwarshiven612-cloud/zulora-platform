@@ -40,9 +40,14 @@ export function gmailQueryFromPrompt(prompt, now = new Date(), baseQuery = 'in:i
 
 export function detectConnectorTask(prompt) {
   const text = String(prompt || '').trim();
+  // Pure writing/drafting without explicit recipient address or inbox access stays a writing task
+  if (/\b(?:write|draft|compose|create|generate|rewrite|edit)\s+(?:an?\s+)?(?:professional\s+|formal\s+|polite\s+|short\s+)?(?:e-?mail|cover\s*letter|letter|template)\b/i.test(text)
+    && !/\b(?:inbox|my\s+gmail|my\s+emails?|send\s+(?:it\s+)?via\s+gmail|to\s+[\w.+-]+@[\w.-]+\.[a-z]{2,})\b/i.test(text)) {
+    return null;
+  }
   const asksGmail = ( /\b(gmails?|inbox|e-?mails?|mail messages?)\b/i.test(text)
-    || /\b(send|draft|compose)\b.{0,50}\bemail\b/i.test(text) )
-    && /\b(read|review|summari[sz]e|check|find|search|fetch|get|retrieve|extract|tell|show|last|recent|latest|first|send|draft|inbox|today|all)\b/i.test(text);
+    || /\bsend\b.{0,50}\bemail\b/i.test(text) )
+    && /\b(read|review|summari[sz]e|check|find|search|fetch|get|retrieve|extract|tell|show|last|recent|latest|first|send|inbox|today|all)\b/i.test(text);
   const asksCalendar = ( /\b(calendar|events?|meetings?|schedule|agenda)\b/i.test(text)
     || /\b(schedule|book|create)\b.{0,40}\b(meeting|appointment)\b/i.test(text) )
     && /\b(list|show|view|upcoming|schedule|agenda|create|add|book|delete|remove|cancel|tomorrow|today|last|past|next)\b/i.test(text);

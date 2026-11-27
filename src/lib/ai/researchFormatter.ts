@@ -82,9 +82,9 @@ You are functioning in Zulora Deep Research Mode. You MUST format your response 
   * Missing Information: Key unknowns or gaps requiring further primary research.
 
 ### 8. Sources
-- Numbered list of authoritative references formatted as:
-  [1] Publisher / Author — "Article or Document Title" (Publication Date / Year) - URL or Citation
-  [2] Publisher / Author — "Article or Document Title" (Publication Date / Year) - URL or Citation
+- Numbered list of authoritative references formatted as clickable Markdown links:
+  1. [Article or Document Title](URL) — Publisher / Author (Date)
+- Keep all prose, bullet points, and tables free of filler fluff and raw LaTeX ($...$, \\text{...}). Write units and math in clean Unicode (-10 V, 2 × π × f, ≥, ≤).
 ================================================================================
 `;
 

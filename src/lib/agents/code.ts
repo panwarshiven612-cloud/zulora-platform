@@ -68,18 +68,18 @@ Output only complete, runnable code. Never truncate.`;
 Never truncate your output. Produce the full implementation.`;
 }
 
-// Generate high-token code via Gemini with up to 32K output tokens
+// Generate high-token code via Gemini with up to 65K output tokens
 export async function generateCode(options: CodeGenerationOptions): Promise<CodeGenerationResult> {
   const {
     prompt,
     type: typeHint,
-    maxTokens = 32768,
-    model = 'gemini-2.5-pro'
+    maxTokens = 65536,
+    model = 'gemini-3.8-flash'
   } = options;
 
   const type = typeHint || detectCodeType(prompt);
   const systemPrompt = buildWebsiteSystemPrompt(type);
-  const outputTokenLimit = type === 'website' ? Math.min(32768, Math.max(16384, maxTokens)) : maxTokens;
+  const outputTokenLimit = type === 'website' ? Math.max(45000, maxTokens) : maxTokens;
 
   const userMessage = `${prompt}\n\nIMPORTANT: Generate the COMPLETE code without any truncation. Output a production-ready, fully working implementation.`;
 
@@ -194,13 +194,13 @@ export async function* streamCode(options: CodeGenerationOptions): AsyncGenerato
   const {
     prompt,
     type: typeHint,
-    maxTokens = 32768,
-    model = 'gemini-2.5-pro'
+    maxTokens = 65536,
+    model = 'gemini-3.8-flash'
   } = options;
 
   const type = typeHint || detectCodeType(prompt);
   const systemPrompt = buildWebsiteSystemPrompt(type);
-  const outputTokenLimit = type === 'website' ? Math.min(32768, Math.max(16384, maxTokens)) : maxTokens;
+  const outputTokenLimit = type === 'website' ? Math.max(45000, maxTokens) : maxTokens;
   const userMessage = `${prompt}\n\nIMPORTANT: Generate the COMPLETE code without any truncation.`;
 
   for (const key of GEMINI_KEYS) {

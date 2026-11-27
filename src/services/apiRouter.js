@@ -16,14 +16,14 @@ import { requestConnectorModel, requestGeneration, requestGenerationStream, trac
 
 // Effort token budget resolver (inline, avoids TS import in .js file)
 function resolveTokenBudget(effortLevel, coding, research) {
-  const EFFORT_BUDGETS = { low: 4096, medium: 8192, high: 20000, extra: 45000, max: 65536 };
-  let budget = EFFORT_BUDGETS[String(effortLevel || 'medium')] || 8192;
+  const EFFORT_BUDGETS = { low: 4096, medium: 16384, high: 32768, extra: 50000, max: 65536 };
+  let budget = EFFORT_BUDGETS[String(effortLevel || 'medium')] || 16384;
   if ((coding || research) && budget < 45000) budget = 65536;
   return budget;
 }
 import { generateVideo as generateVideoWithProviders } from './videoService';
 import { buildSystemPrompt, FLAGSHIP_SYSTEM_PROMPT } from './systemPrompt';
-import { webSearch, formatCitations } from './webSearch';
+import { shouldAutoWebSearch, webSearch, formatCitations } from './webSearch';
 import { AI_STUDIO_SYSTEM_PROMPT } from './aiStudioPrompt';
 import { GEMINI_FLASH_MODEL_ID, GEMINI_MODELS, GEMINI_PRO_MODEL_ID, isCodeGenerationPrompt, isWebsiteGenerationPrompt, normalizeGeminiModelId, toGeminiInlineData } from './aiModels';
 import { WEBSITE_BUILD_SYSTEM_PROMPT } from './websiteBuildPrompt';
@@ -152,32 +152,8 @@ export const MODEL_TIERS = {
     color: 'text-purple-500',
     geminiModel: GEMINI_PRO_MODEL_ID,
     groqModel: GROQ_MODELS.primary,
-    maxTokens: 16384,
+    maxTokens: 65536,
     tier: 'pro',
-  },
-  'gemini-3.8-flash': {
-    id: 'gemini-3.8-flash',
-    label: 'Gemini 3.8 Flash',
-    shortLabel: '3.8 Flash',
-    description: 'High capacity 40k token budget for coding & media',
-    badge: '40k Tokens',
-    color: 'text-amber-500',
-    geminiModel: 'gemini-3.8-flash',
-    groqModel: GROQ_MODELS.primary,
-    maxTokens: 40000,
-    tier: 'free',
-  },
-  'gemini-3.5-flash-lite': {
-    id: 'gemini-3.5-flash-lite',
-    label: 'Gemini 3.5 Flash Lite',
-    shortLabel: 'Flash Lite',
-    description: 'Fast, lightweight reasoning for everyday standard tasks',
-    badge: 'Fast Lite',
-    color: 'text-emerald-500',
-    geminiModel: 'gemini-3.5-flash-lite',
-    groqModel: GROQ_MODELS.primary,
-    maxTokens: 16384,
-    tier: 'free',
   },
   groq: {
     id: 'groq',
@@ -392,15 +368,16 @@ const normalizeModelPreference = value => {
   const modelId = normalizeGeminiModelId(raw);
   if (modelId) return modelId;
   const selected = raw.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
-  if (selected === 'think' || selected.includes('thinking') || selected.includes('3.5 pro ultra') || selected.includes('pro ultra') || /zulora 3\.1 pro(?: ultra)?/.test(selected) || ['high reason', 'high reasoning', 'reasoning'].includes(selected)) return 'gemini-2.5-pro';
+  if (selected === 'think' || selected.includes('thinking') || selected.includes('3.5 pro ultra') || selected.includes('pro ultra') || /zulora 3\.1 pro(?: ultra)?/.test(selected) || ['high reason', 'high reasoning', 'reasoning'].includes(selected)) return 'gemini-3.8-flash';
+  if (selected === 'gemini 3.8 flash' || selected === 'gemini 3.8' || selected === 'flash' || selected.includes('gemini flash') || selected.includes('zulora flash')) return 'gemini-3.8-flash';
+  if (selected === 'gemini 3.5 flash lite' || selected === 'gemini 3.5' || selected === 'flash lite' || selected === 'gemini lite' || selected === 'lite') return 'gemini-3.5-flash-lite';
   if (selected === 'llama' || (selected.includes('llama') && /(?:70b|3\.3)/.test(selected))) return 'groq';
   if (selected === 'groq' || selected.includes('groq') || selected.includes('turbo')) return 'groq';
   if (selected.includes('cerebras')) return 'cerebras';
   if (selected.includes('openrouter')) return 'openrouter';
   if (selected.includes('mistral')) return 'mistral';
-  if (selected === 'flash' || selected.includes('gemini flash') || selected.includes('zulora flash')) return 'gemini-3.8-flash';
   if (selected === 'gemini') return 'gemini-3.8-flash';
-  if (selected === 'pro' || selected === 'pro 314' || selected === 'zulora pro 3.14') return 'gemini-2.5-pro';
+  if (selected === 'pro' || selected === 'pro 314' || selected === 'zulora pro 3.14') return 'gemini-3.8-flash';
   if (selected === 'auto' || !selected) return 'auto';
   return raw;
 };
@@ -596,6 +573,11 @@ async function tryGeminiKeyWaterfall(prompt, contextMessages, preferredModel, op
 function requestedConnectorProvider(prompt, declarations = []) {
   const text = String(prompt || '');
   if (/\b(?:should\s+i|should\s+we|how\s+do\s+i|how\s+to|whether\s+i\s+should)\b/i.test(text)) return '';
+  // Pure email writing/drafting without explicit recipient address or inbox access stays a text task
+  if (/\b(?:write|draft|compose|create|generate|rewrite|edit)\s+(?:an?\s+)?(?:professional\s+|formal\s+|polite\s+|short\s+)?(?:e-?mail|cover\s*letter|letter|template)\b/i.test(text)
+    && !/\b(?:inbox|my\s+gmail|my\s+emails?|send\s+(?:it\s+)?via\s+gmail|to\s+[\w.+-]+@[\w.-]+\.[a-z]{2,})\b/i.test(text)) {
+    return '';
+  }
   if (isWorkspaceMetricsWorkflowRequest(text)) return 'workspace';
   if (isExplicitBrowserAutomationIntent(text) && !isCodingPrompt(text)) return 'computer';
   const intents = classifyGoogleConnectorIntents(text);
@@ -1072,7 +1054,7 @@ export const apiRouter = {
       options = typeof arg3 === 'object' ? arg3 : {};
     }
 
-    prompt = String(prompt || '').slice(-4_000); // Keep the current request to about 1,000 tokens.
+    prompt = String(prompt || '').slice(-60_000);
 
     const requestedTier = normalizeModelPreference(options.model);
     const vision = (options.attachments || []).some(item => String(item.mimeType || '').startsWith('image/'));
@@ -1080,21 +1062,24 @@ export const apiRouter = {
     const websiteBuild = isWebsiteGenerationPrompt(prompt);
     const simpleQuery = Boolean(options.simpleQuery);
     const directGeminiModel = String(requestedTier).startsWith('gemini-');
-    const flagship = requestedTier === 'think' || requestedTier === 'gemini-2.5-pro';
+    const flagship = requestedTier === 'think' || requestedTier === 'gemini-2.5-pro' || requestedTier === 'gemini-3.8-flash';
     const geminiSelected = requestedTier === 'gemini';
-    const intentGeminiModel = directGeminiModel ? requestedTier : flagship ? GEMINI_PRO_MODEL_ID : 'gemini-3.8-flash';
-    const isMotionOrResearch = /\b(?:video|animation|motion|motion\s*graphics?|render|timeline|storyboard|gsap|canvas|keyframe|1080x1920|9:16|mp4|ffmpeg|ui\/ux\s*animation|lottie|threejs|webgl|shader|kinetic|research|deep\s*dive|in-depth|cite|citation|paper|sources|benchmark|analysis|audit|compare|investigate|thorough)\b/i.test(prompt);
-    const isComplex = coding || websiteBuild || isMotionOrResearch || options.effort === 'high' || options.effort === 'extra' || options.effort === 'max';
+    const intentGeminiModel = directGeminiModel ? requestedTier : 'gemini-3.8-flash';
+    const isMotionOrResearch = /\b(?:video|animation|motion|motion\s*graphics?|render|timeline|storyboard|gsap|canvas|keyframe|1080x1920|9:16|mp4|ffmpeg|ui\/ux\s*animation|lottie|threejs|webgl|shader|kinetic|research|deep\s*dive|in-depth|cite|citation|paper|sources|benchmark|analysis|audit|compare|investigate|thorough|diagram)\b/i.test(prompt);
+    const effortNorm = String(options.effortLevel || options.effort || 'medium').toLowerCase();
+    const isComplex = coding || websiteBuild || isMotionOrResearch || vision || effortNorm === 'high' || effortNorm === 'extra' || effortNorm === 'max';
     const autoTier = isComplex ? 'gemini-3.8-flash' : 'gemini-3.5-flash-lite';
     const tier = vision
-      ? directGeminiModel ? requestedTier : (geminiSelected ? 'gemini' : requestedTier === 'think' || requestedTier === 'pro' ? 'gemini-2.5-pro' : 'gemini-3.8-flash')
+      ? (directGeminiModel ? requestedTier : 'gemini-3.8-flash')
       : requestedTier === 'auto' ? autoTier : requestedTier;
-    const highTierCodeRequest = coding && (flagship || requestedTier === 'pro' || (directGeminiModel && /pro/i.test(requestedTier)));
-    options = { ...options, coding, websiteBuild, flagship: highTierCodeRequest, maxTokens: coding ? CODE_GENERATION_MAX_TOKENS : options.maxTokens, tier, preferBestKey: flagship || highTierCodeRequest, streamState: options.streamState || { sent: false } };
+    const highTierCodeRequest = (coding || websiteBuild) && (flagship || requestedTier === 'gemini-3.8-flash' || requestedTier === 'auto' || requestedTier === 'pro');
+    const tokenBudget = resolveTokenBudget(effortNorm, coding || websiteBuild, isMotionOrResearch);
+    options = { ...options, coding, websiteBuild, flagship: highTierCodeRequest || isComplex, maxTokens: Math.max(tokenBudget, isComplex ? CODE_GENERATION_MAX_TOKENS : 16_384), tier, preferBestKey: flagship || isComplex, streamState: options.streamState || { sent: false } };
     const errors = [];
     let webCitations = [];
-    // MODULE 7: Web search injection for grounding
-    if (options.webSearch && prompt) {
+    const shouldSearch = (Boolean(options.webSearch) || (!vision && !coding && !websiteBuild && shouldAutoWebSearch(prompt))) && Boolean(prompt);
+    // Live web search grounding
+    if (shouldSearch) {
       try {
         const { results, context } = await webSearch(prompt, { signal: options.signal });
         if (context) {
@@ -1229,10 +1214,14 @@ export const apiRouter = {
           }, route => options.onProvider?.(route), options.signal, Boolean(options.guestMode && !options.currentUser?.uid))
           : await requestGeneration('chat', chatPayload, options.currentUser, '/api/chat', options.signal);
         if (serverResult?.text || (emittedStreamTokens && serverResult)) {
+          const mergedSources = (Array.isArray(serverResult?.sources) && serverResult.sources.length)
+            ? serverResult.sources
+            : webCitations;
           const streamOutput = {
             text: serverResult?.text || '',
-            model: serverResult?.model || 'auto',
-            provider: serverResult?.provider || 'Zulora AI'
+            model: serverResult?.model || (requestedTier === 'auto' ? autoTier : requestedTier),
+            provider: serverResult?.provider || 'Zulora AI',
+            ...(mergedSources.length ? { sources: mergedSources } : {})
           };
           return await syncUsage(streamOutput, 'chat', options.currentUser);
         }
@@ -1247,12 +1236,16 @@ export const apiRouter = {
           emittedStreamTokens = false;
         }
         if (options.onToken && error instanceof GenerationApiError && (error.status === 401 || error.status === 403)) throw error;
+        if (vision) throw error;
         console.warn('[Chat] Server generation route unavailable:', error.message);
       }
     }
     if (options.signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
+    if (vision) {
+      throw new Error('Could not complete image analysis right now. Please try again with a PNG, JPEG, or WebP image.');
+    }
 
-    // Resilient client-side fallback: ensure no chat prompt fails
+    // Resilient client-side fallback: ensure no non-vision text prompt fails
     try {
       console.warn('[Chat] Server unreachable; executing resilient client-side fallback via Pollinations...');
       const fallbackPrompt = messages.map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n\n');

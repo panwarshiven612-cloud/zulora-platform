@@ -5,6 +5,7 @@ import googleOAuthHandler from '../server/handlers/google-oauth.js';
 import limitsHandler from '../server/handlers/limits.js';
 import mediaDownloadHandler from '../server/handlers/media-download.js';
 import paymentUtrHandler from '../server/handlers/payments/utr.js';
+import searchHandler from '../server/handlers/search.js';
 import telegramHandler from '../server/handlers/telegram.js';
 import videoHandler from '../server/handlers/video.js';
 import videoRenderHandler from '../server/handlers/video-render.js';
@@ -15,12 +16,13 @@ import voicesHandler from '../server/handlers/voices.js';
 export const maxDuration = 300;
 export const config = {
   maxDuration,
-  api: { bodyParser: { sizeLimit: '4mb' } }
+  api: { bodyParser: { sizeLimit: '10mb' } }
 };
 
 const ROUTES = Object.freeze({
   ai: aiHandler,
   chat: aiHandler,
+  search: searchHandler,
   'connector-model': connectorModelHandler,
   'google-connector': googleConnectorHandler,
   'google-oauth': googleOAuthHandler,

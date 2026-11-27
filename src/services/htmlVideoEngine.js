@@ -86,13 +86,13 @@ Return JSON with keys: totalDuration, fps, resolution, palette, fonts, scenes`;
   for (const key of GEMINI_KEYS) {
     if (!key) continue;
     try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=${key}`, {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${key}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           system_instruction: { parts: [{ text: STORYBOARD_SYSTEM }] },
           contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: { temperature: 0.7, maxOutputTokens: 4096, responseMimeType: 'application/json' }
+          generationConfig: { temperature: 0.7, maxOutputTokens: 16384, responseMimeType: 'application/json' }
         })
       });
       if (!res.ok) continue;
@@ -135,13 +135,13 @@ Return ONLY the complete HTML file starting with <!DOCTYPE html>.`;
   for (const key of GEMINI_KEYS) {
     if (!key) continue;
     try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=${key}`, {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${key}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           system_instruction: { parts: [{ text: HTML_TEMPLATE_SYSTEM }] },
           contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: { temperature: 0.3, maxOutputTokens: 8192 }
+          generationConfig: { temperature: 0.3, maxOutputTokens: 32768 }
         })
       });
       if (!res.ok) continue;

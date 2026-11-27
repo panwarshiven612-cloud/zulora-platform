@@ -7,9 +7,9 @@ import { isResearchQuery, ZULORA_RESEARCH_8_PART_PROMPT } from '../../src/lib/ai
 import { WEBSITE_BUILD_SYSTEM_PROMPT } from '../../src/services/websiteBuildPrompt.js';
 import { buildImagePrompt } from '../../src/services/imageGen.js';
 import { refineVideoPrompt } from '../../src/services/videoPrompt.js';
-import { webSearch } from '../../src/services/webSearch.js';
+import { shouldAutoWebSearch, webSearch } from '../../src/services/webSearch.js';
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 export const config = { maxDuration };
 
 // Helper to push stream frames securely over SSE or WebSocket
@@ -601,9 +601,9 @@ function attachmentParts(attachments = []) {
   return attachments.map(toGeminiInlineData).filter(Boolean);
 }
 
-function plainMessages(messages, systemPrompt) {
-  const recent = (Array.isArray(messages) ? messages : []).slice(-12);
-  let remainingChars = Math.min(6_400, Math.max(800, (2_000 - Math.ceil(String(systemPrompt || '').length / 4) - 100) * 4));
+function plainMessages(messages, systemPrompt, highBudget = false) {
+  const recent = (Array.isArray(messages) ? messages : []).slice(highBudget ? -24 : -16);
+  let remainingChars = highBudget ? 120_000 : 48_000;
   const bounded = [];
   for (let index = recent.length - 1; index >= 0 && remainingChars > 0; index -= 1) {
     const item = recent[index];
@@ -640,8 +640,19 @@ function activeWorkspaceSystemContext(value) {
   return `ACTIVE WORKSPACE CONNECTORS: ${labels.join(', ')} are CONNECTED AND AUTHORIZED in this signed-in session. The connector executor binds live function tools for these active services. Available operations include: ${[...new Set(capabilities)].join('; ')}. Use tool results as the source of truth and never claim an action succeeded without a successful result. Do not claim a listed connector is inactive or disconnected.`;
 }
 
-async function readProviderEventStream(response, readToken, onToken, streamState, onUsage = undefined, onGrounding = undefined) {
+async function readProviderEventStream(
+  response,
+  readToken,
+  onToken,
+  streamState,
+  onUsage = undefined,
+  onGrounding = undefined,
+  onFinishReason = undefined,
+  timeouts = {}
+) {
   if (!response.body) throw new Error('The model returned no response stream.');
+  const firstTokenTimeoutMs = Number(timeouts.firstTokenTimeoutMs) || 18_000;
+  const chunkTimeoutMs = Number(timeouts.chunkTimeoutMs) || 35_000;
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -657,8 +668,10 @@ async function readProviderEventStream(response, readToken, onToken, streamState
       return; // Skip malformed or partial SSE line without killing the stream
     }
     if (event.usageMetadata || event.usage) onUsage?.(event.usageMetadata || event.usage);
-    const groundingMetadata = event.candidates?.[0]?.groundingMetadata;
-    if (groundingMetadata) onGrounding?.(groundingMetadata);
+    const candidate = event.candidates?.[0];
+    if (candidate?.groundingMetadata) onGrounding?.(candidate.groundingMetadata);
+    const finishReason = candidate?.finishReason || event.choices?.[0]?.finish_reason;
+    if (finishReason) onFinishReason?.(finishReason);
     const token = readToken(event);
     if (typeof token === 'string' && token) {
       output += token;
@@ -673,8 +686,8 @@ async function readProviderEventStream(response, readToken, onToken, streamState
       return await Promise.race([
         reader.read(),
         new Promise((_, reject) => {
-          const timeoutMs = streamState.sent ? 12_000 : 2_000;
-          timer = setTimeout(() => reject(new Error('The model stream stalled. Switching to a fallback model.')), timeoutMs);
+          const timeoutMs = streamState.sent ? chunkTimeoutMs : firstTokenTimeoutMs;
+          timer = setTimeout(() => reject(new Error('The model stream timed out waiting for response data.')), timeoutMs);
         })
       ]);
     } catch (error) {
@@ -707,6 +720,7 @@ async function tryOpenAiProvider(provider, messages, options = {}) {
   };
   const config = configs[provider];
   const keys = apiKeyPool.candidates(provider);
+  const firstTokenTimeoutMs = options.timeoutMs || (options.coding ? 14_000 : 7_000);
   for (const { key, index } of keys) {
     try {
       const contentMessages = messages;
@@ -717,26 +731,28 @@ async function tryOpenAiProvider(provider, messages, options = {}) {
         temperature: options.reasoning ? 0.6 : 0.7,
         ...(options.stream ? { stream: true } : {}),
         ...(options.reasoning && provider === 'groq'
-          ? { max_completion_tokens: options.maxTokens || 8192, reasoning_effort: 'high', reasoning_format: 'hidden' }
-          : { max_tokens: options.maxTokens || (options.coding ? 16_384 : 4096) })
+          ? { max_completion_tokens: options.maxTokens || 16_384, reasoning_effort: 'high', reasoning_format: 'hidden' }
+          : { max_tokens: options.maxTokens || (options.coding ? 32_768 : 8192) })
       };
-      if (provider === 'groq') {
-        if (config.model === 'llama-3.3-70b-versatile') {
-          console.log("⚡ Calling Groq LPU API with model: llama-3.3-70b-versatile");
-        } else {
-          console.log(`⚡ Calling Groq LPU API with model: ${config.model}`);
-        }
-      }
       const response = await fetchProviderWithRetry(config.url, {
         method: 'POST', headers, signal: options.signal,
         body: JSON.stringify(requestBody)
-      }, options.stream ? 2_000 : 15_000, 1);
+      }, options.stream ? firstTokenTimeoutMs : 20_000, 1);
       if (response.ok) {
         options.onProvider?.(config.label, config.model);
         let tokenUsage;
         let text;
         if (options.stream) {
-          text = await readProviderEventStream(response, event => event.choices?.[0]?.delta?.content, options.onToken, options.streamState, usage => { tokenUsage = normalizeTokenUsage(usage); });
+          text = await readProviderEventStream(
+            response,
+            event => event.choices?.[0]?.delta?.content,
+            options.onToken,
+            options.streamState,
+            usage => { tokenUsage = normalizeTokenUsage(usage); },
+            undefined,
+            undefined,
+            { firstTokenTimeoutMs, chunkTimeoutMs: 30_000 }
+          );
         } else {
           const data = await response.json();
           text = data.choices?.[0]?.message?.content;
@@ -765,65 +781,141 @@ async function tryOpenAiProvider(provider, messages, options = {}) {
 async function tryGemini(messages, options = {}) {
   const parts = attachmentParts(options.attachments);
   const systemPrompt = messages.find(message => message.role === 'system')?.content || '';
-  const contents = messages.filter(message => message.role !== 'system').map(message => ({
+  const nonSystemMessages = messages.filter(message => message.role !== 'system');
+  const baseContents = nonSystemMessages.map((message, idx) => ({
     role: message.role === 'assistant' ? 'model' : 'user',
-    parts: [{ text: message.content }, ...(message.role === 'user' && parts.length && message === messages.filter(item => item.role !== 'system').at(-1)
-      ? parts.map(part => ({ inlineData: { mimeType: part.mimeType, data: part.data } })) : [])]
+    parts: [
+      { text: message.content },
+      ...(message.role === 'user' && parts.length && idx === nonSystemMessages.length - 1
+        ? parts.map(part => ({ inlineData: { mimeType: part.mimeType, data: part.data } }))
+        : [])
+    ]
   }));
-  if (!contents.length) contents.push({ role: 'user', parts: [{ text: 'Hello' }] });
+  if (!baseContents.length) baseContents.push({ role: 'user', parts: [{ text: 'Hello' }] });
   const keys = apiKeyPool.candidates('gemini', {
     preferBest: Boolean(options.preferBestKey),
     includeCooling: Boolean(options.includeCoolingKeys)
   });
+  const model = options.model || GEMINI_FLASH_MODEL_ID;
+  const isHeavy = parts.length > 0 || options.coding || options.flagship || model === 'gemini-3.8-flash' || (Number(options.maxTokens) || 0) >= 20_000;
+  const firstTokenTimeoutMs = options.timeoutMs || (isHeavy ? 20_000 : 8_000);
+  const maxOutputTokens = options.maxTokens || (isHeavy ? CODE_GENERATION_MAX_TOKENS : 16_384);
+
   for (const { key, index } of keys) {
     const startedAt = Date.now();
+    let totalAccumulatedText = '';
+    const turnStreamState = options.streamState || { sent: false };
     try {
-      const model = options.model || GEMINI_FLASH_MODEL_ID;
       const endpoint = options.stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
-      const response = await fetchProviderWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${model}:${endpoint}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, signal: options.signal,
-        body: JSON.stringify({
-          contents,
-          ...(systemPrompt ? { system_instruction: { parts: [{ text: systemPrompt }] } } : {}),
-          ...(options.enableWebSearch ? { tools: [{ google_search: {} }] } : {}),
-          generationConfig: { temperature: 0.7, maxOutputTokens: options.maxTokens || (options.coding || options.flagship || options.model === 'gemini-3.8-flash' ? CODE_GENERATION_MAX_TOKENS : 4096) }
-        })
-      }, options.stream ? 2_000 : 16_000, 1);
+      const invokeGeminiTurn = async (turnContents, isContinuation = false) => {
+        const localStreamState = { sent: false };
+        const response = await fetchProviderWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${model}:${endpoint}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, signal: options.signal,
+          body: JSON.stringify({
+            contents: turnContents,
+            ...(systemPrompt ? { system_instruction: { parts: [{ text: systemPrompt }] } } : {}),
+            ...(options.enableWebSearch && !parts.length && !isContinuation ? { tools: [{ google_search: {} }] } : {}),
+            generationConfig: { temperature: 0.7, maxOutputTokens }
+          })
+        }, options.stream ? firstTokenTimeoutMs : 35_000, 1);
+        return { response, localStreamState };
+      };
+
+      const { response } = await invokeGeminiTurn(baseContents, false);
       if (response.ok) {
         options.onProvider?.('Google Gemini', model);
         let data;
-        let text;
+        let text = '';
+        let finishReason = '';
         if (options.stream) {
           let usageMetadata;
           let groundingMetadata;
-          text = await readProviderEventStream(response, event => event.candidates?.[0]?.content?.parts?.map(part => part.text || '').join(''), options.onToken, options.streamState, usage => { usageMetadata = usage; }, value => { groundingMetadata = value; });
-          data = { usageMetadata, candidates: [{ groundingMetadata }] };
+          text = await readProviderEventStream(
+            response,
+            event => event.candidates?.[0]?.content?.parts?.map(part => part.text || '').join(''),
+            token => {
+              turnStreamState.sent = true;
+              options.onToken?.(token);
+            },
+            { sent: false },
+            usage => { usageMetadata = usage; },
+            value => { groundingMetadata = value; },
+            reason => { finishReason = reason; },
+            { firstTokenTimeoutMs, chunkTimeoutMs: 35_000 }
+          );
+          data = { usageMetadata, candidates: [{ groundingMetadata, finishReason }] };
         } else {
           data = await response.json();
           text = data.candidates?.[0]?.content?.parts?.map(part => part.text || '').join('').trim();
+          finishReason = data.candidates?.[0]?.finishReason || '';
         }
-        const candidate = data.candidates?.[0];
-        if (text || (options.stream && options.streamState?.sent)) {
+
+        totalAccumulatedText = text || '';
+        let latestUsage = data.usageMetadata;
+        const grounding = data.candidates?.[0]?.groundingMetadata || {};
+        const chunks = grounding.groundingChunks || [];
+        const sources = chunks.map(chunk => chunk.web && ({ title: chunk.web.title || chunk.web.uri, url: chunk.web.uri })).filter(Boolean);
+
+        // Auto-continue seamlessly up to 2 times if long generation (websites/portfolios/research) hits MAX_TOKENS
+        let contAttempt = 0;
+        while (finishReason === 'MAX_TOKENS' && isHeavy && totalAccumulatedText.length > 200 && contAttempt < 2 && !options.signal?.aborted) {
+          contAttempt += 1;
+          const tail = totalAccumulatedText.slice(-3_500);
+          const contContents = [
+            ...baseContents,
+            { role: 'model', parts: [{ text: totalAccumulatedText }] },
+            { role: 'user', parts: [{ text: `Continue seamlessly from the exact cut-off point below without repeating any previous text until completely finished:\n...${tail}` }] }
+          ];
+          try {
+            const { response: contRes } = await invokeGeminiTurn(contContents, true);
+            if (!contRes.ok) break;
+            let contText = '';
+            let contFinish = '';
+            if (options.stream) {
+              contText = await readProviderEventStream(
+                contRes,
+                event => event.candidates?.[0]?.content?.parts?.map(part => part.text || '').join(''),
+                token => {
+                  turnStreamState.sent = true;
+                  options.onToken?.(token);
+                },
+                { sent: false },
+                usage => { if (usage) latestUsage = usage; },
+                undefined,
+                reason => { contFinish = reason; },
+                { firstTokenTimeoutMs, chunkTimeoutMs: 35_000 }
+              );
+            } else {
+              const contData = await contRes.json();
+              contText = contData.candidates?.[0]?.content?.parts?.map(part => part.text || '').join('') || '';
+              contFinish = contData.candidates?.[0]?.finishReason || '';
+              if (contData.usageMetadata) latestUsage = contData.usageMetadata;
+            }
+            if (!contText) break;
+            totalAccumulatedText += contText;
+            finishReason = contFinish;
+          } catch {
+            break;
+          }
+        }
+
+        if (totalAccumulatedText || (options.stream && turnStreamState.sent)) {
           apiKeyPool.succeeded('gemini', index, Date.now() - startedAt);
-          const grounding = candidate?.groundingMetadata || {};
-          const chunks = grounding.groundingChunks || [];
-          const sources = chunks.map(chunk => chunk.web && ({ title: chunk.web.title || chunk.web.uri, url: chunk.web.uri })).filter(Boolean);
-          if (options.enableWebSearch && !sources.length) throw new Error('Google Search grounding returned no source links.');
-          return { text, tokenUsage: normalizeTokenUsage(data.usageMetadata), provider: `Google Gemini (Key #${index + 1})`, model, sources };
+          return { text: totalAccumulatedText, tokenUsage: normalizeTokenUsage(latestUsage), provider: `Google Gemini (Key #${index + 1})`, model, sources };
         }
       }
-      console.warn(`Google Gemini text request failed with HTTP ${response.status}.`);
+      console.warn(`Google Gemini (${model}) text request failed with HTTP ${response.status}.`);
       if ([403, 404, 408, 425, 429].includes(response.status) || response.status >= 500) options.onModelUnavailable?.(model, response.status);
       if ([401, 403, 408, 425, 429].includes(response.status) || response.status >= 500) {
         apiKeyPool.failed('gemini', index, parseRetryAfter(response));
       } else apiKeyPool.advance('gemini', index);
     } catch (error) {
       if (options.signal?.aborted) throw error;
-      console.warn('Google Gemini text request failed:', error.message);
+      console.warn(`Google Gemini (${model}) text request failed:`, error.message);
       apiKeyPool.failed('gemini', index);
-      if (options.stream && options.streamState?.sent) {
+      if (options.stream && turnStreamState.sent) {
         options.onReset?.();
-        options.streamState.sent = false;
+        turnStreamState.sent = false;
       }
     }
   }
@@ -832,12 +924,24 @@ async function tryGemini(messages, options = {}) {
 
 async function tryGeminiWithModelFallback(messages, options = {}) {
   const preferredModel = options.model || GEMINI_FLASH_MODEL;
-  const modelOrder = [...new Set([preferredModel, ...GEMINI_CHAT_MODEL_FALLBACKS])];
-  for (const [modelIndex, model] of modelOrder.entries()) {
+  const fallbackList = options.strictModel
+    ? [preferredModel, ...GEMINI_CHAT_MODEL_FALLBACKS]
+    : [...new Set([preferredModel, ...GEMINI_CHAT_MODEL_FALLBACKS])];
+
+  // Pass 1: Exhaust all keys (including cooling keys if needed) on the strictly preferred model first
+  const primaryResult = await tryGemini(messages, {
+    ...options,
+    model: preferredModel,
+    includeCoolingKeys: true
+  });
+  if (primaryResult) return primaryResult;
+
+  // Pass 2: Genuine failure across all keys on preferredModel — try remaining Gemini models
+  for (const model of fallbackList.filter(m => m !== preferredModel)) {
     const result = await tryGemini(messages, {
       ...options,
       model,
-      includeCoolingKeys: modelIndex > 0
+      includeCoolingKeys: true
     });
     if (result) return result;
   }
@@ -927,15 +1031,21 @@ function chooseChatOrder(preference) {
 async function generateChat(body, streamOptions = {}) {
   const requestedPreference = normalizeModelPreference(body.modelId || body.modelPreference || body.model);
   const effortLevel = String(body.effortLevel || 'medium').toLowerCase();
-  const effortTokenBudget = resolveEffortTokenBudget(effortLevel, false, false);
   const simpleQuery = body.simpleQuery === true;
   const flagship = requestedPreference === 'gemini-3.8-flash' || requestedPreference === 'think';
   const latestUserPrompt = [...(Array.isArray(body.messages) ? body.messages : [])].reverse().find(message => message?.role === 'user')?.content || '';
   const websiteBuild = isWebsiteGenerationPrompt(latestUserPrompt);
+  const coding = isCodeGenerationRequest({ messages: [{ role: 'user', content: latestUserPrompt }] });
   const researchMode = isResearchQuery(latestUserPrompt, requestedPreference);
+  const effortTokenBudget = resolveEffortTokenBudget(effortLevel, coding || websiteBuild, researchMode);
+  const attachments = attachmentParts(body.attachments);
+  if (body.attachments?.length && !attachments.length) throw new Error('The attached image or PDF format is unsupported. Use PNG, JPEG, WebP, GIF, or PDF.');
+  const vision = attachments.length > 0;
+  const wantsWebSearch = Boolean(body.enableWebSearch) || (!vision && !coding && !websiteBuild && shouldAutoWebSearch(latestUserPrompt));
+
   let searchResults = Array.isArray(body.searchResults) ? body.searchResults : [];
-  if (body.enableWebSearch && !searchResults.length && latestUserPrompt) {
-    try { searchResults = (await webSearch(latestUserPrompt, { signal: streamOptions.signal })).results || []; }
+  if (wantsWebSearch && !searchResults.length && latestUserPrompt) {
+    try { searchResults = (await webSearch(latestUserPrompt, { signal: streamOptions.signal, fetchSnippets: true })).results || []; }
     catch (error) { console.warn('[Chat] Research search failed:', error?.message || 'search unavailable'); }
   }
   searchResults = searchResults.filter(source => {
@@ -947,75 +1057,110 @@ async function generateChat(body, streamOptions = {}) {
     url: String(source.url)
   }));
   const researchContext = searchResults.length
-    ? `SEARCH & RESEARCH SOURCES. Use these results as evidence, cite relevant claims inline as [1], [2], and do not invent source details:\n${searchResults.map((source, index) => `[${index + 1}] ${source.title}\n${source.snippet}\nURL: ${source.url}`).join('\n\n')}`
+    ? `LIVE WEB SEARCH & RESEARCH SOURCES. Use these up-to-date results as primary evidence, cite claims inline as [1], [2], and append clickable source links at the end:\n${searchResults.map((source, index) => `[${index + 1}] ${source.title}\n${source.snippet}\nURL: ${source.url}`).join('\n\n')}`
     : '';
+
+  const complex = ['pro', 'think', 'gemini-3.8-flash', 'high_reason', 'pro_314', 'pro_ultra'].includes(requestedPreference) ||
+    ['high', 'extra', 'max'].includes(effortLevel) ||
+    /\b(?:complex|think deeply|reason(?:ing)?|analy[sz]e|analysis|architecture|derive|evaluate|proof|step by step|high reason|diagram|portfolio)\b/i.test(latestUserPrompt);
+  const isHeavyTask = vision || coding || websiteBuild || researchMode || complex;
+
   const systemPrompt = [
     buildSystemPrompt(body.contextMemory, new Date(), body.aiBrain, body.userVault),
     simpleQuery ? '' : activeWorkspaceSystemContext(body.activeConnectorProviders),
-    flagship ? FLAGSHIP_SYSTEM_PROMPT : '',
+    flagship || isHeavyTask ? FLAGSHIP_SYSTEM_PROMPT : '',
     body.studioMode ? AI_STUDIO_SYSTEM_PROMPT : '',
     websiteBuild ? WEBSITE_BUILD_SYSTEM_PROMPT : '',
     researchMode ? ZULORA_RESEARCH_8_PART_PROMPT : '',
     researchContext
   ].filter(Boolean).join('\n\n');
-  const messages = plainMessages(body.messages, systemPrompt);
-  const attachments = attachmentParts(body.attachments);
-  if (body.attachments?.length && !attachments.length) throw new Error('The attached image or PDF format is unsupported. Use PNG, JPEG, WebP, GIF, or PDF.');
-  const vision = attachments.length > 0;
-  const coding = isCodeGenerationRequest({ messages: [{ role: 'user', content: latestUserPrompt }] });
-  const complex = ['pro', 'think', 'gemini-3.8-flash', 'high_reason', 'pro_314', 'pro_ultra'].includes(requestedPreference) ||
-    /\b(?:complex|think deeply|reason(?:ing)?|analy[sz]e|analysis|architecture|derive|evaluate|proof|step by step|high reason)\b/i.test(latestUserPrompt);
-  const isSimpleQuery = simpleQuery || (!coding && !websiteBuild && !researchMode && !complex && latestUserPrompt.length < 300);
+  const messages = plainMessages(body.messages, systemPrompt, isHeavyTask);
+
+  const isSimpleQuery = simpleQuery || (!isHeavyTask && latestUserPrompt.length < 300);
+  const strictModel = requestedPreference !== 'auto';
   const preference = requestedPreference === 'auto'
-    ? (isSimpleQuery ? 'gemini-3.5-flash-lite' : 'gemini-3.8-flash')
+    ? (isSimpleQuery && !wantsWebSearch ? 'gemini-3.5-flash-lite' : 'gemini-3.8-flash')
     : requestedPreference;
   const useProModel = ['pro', 'think', 'gemini-3.8-flash', 'high_reason', 'pro_314', 'pro_ultra'].includes(preference);
   const isDirectGemini = String(preference).startsWith('gemini-');
   const geminiModel = isDirectGemini
     ? preference
     : requestedPreference === 'gemini' ? 'gemini-3.8-flash'
-      : flagship || useProModel ? GEMINI_PRO_MODEL_ID : 'gemini-3.8-flash';
+      : flagship || useProModel || isHeavyTask ? GEMINI_PRO_MODEL_ID : 'gemini-3.8-flash';
   const groqModel = 'llama-3.3-70b-versatile';
+
+  // Route strictly: never downgrade heavy tasks/vision/Gemini 3.8 to Flash Lite or Groq first
   const order = vision
     ? ['gemini']
     : requestedPreference === 'auto'
-      ? ['groq', 'gemini', 'openrouter']
+      ? (isHeavyTask || wantsWebSearch ? ['gemini', 'openrouter', 'groq'] : ['groq', 'gemini', 'openrouter'])
       : chooseChatOrder(preference);
+
+  const resolvedMaxTokens = body.guestDemo && !coding && !websiteBuild
+    ? 4_096
+    : Math.max(effortTokenBudget, isHeavyTask || geminiModel === 'gemini-3.8-flash' ? CODE_GENERATION_MAX_TOKENS : 32_768);
+
+  const mergeSources = (baseSources = [], groundingSources = []) => {
+    const merged = [...baseSources];
+    for (const s of groundingSources || []) {
+      if (s?.url && !merged.some(existing => existing.url === s.url)) {
+        merged.push(s);
+      }
+    }
+    return merged.slice(0, 8);
+  };
+
   for (const provider of order) {
     try {
       const result = provider === 'gemini'
-        ? await tryGeminiWithModelFallback(messages, { attachments: body.attachments, enableWebSearch: false, model: geminiModel, coding, flagship, preferBestKey: flagship, maxTokens: body.guestDemo && !coding ? 2_048 : Math.max(effortTokenBudget, coding || geminiModel === 'gemini-3.8-flash' ? 40_000 : 32_768), ...streamOptions })
+        ? await tryGeminiWithModelFallback(messages, {
+            attachments: body.attachments,
+            enableWebSearch: wantsWebSearch && !vision && !coding && !websiteBuild,
+            model: geminiModel,
+            strictModel,
+            coding: coding || websiteBuild,
+            flagship: flagship || isHeavyTask,
+            preferBestKey: flagship || isHeavyTask,
+            timeoutMs: isHeavyTask || geminiModel === 'gemini-3.8-flash' ? 20_000 : 8_000,
+            maxTokens: resolvedMaxTokens,
+            ...streamOptions
+          })
         : await tryOpenAiProvider(provider, messages, {
-          attachments: body.attachments,
-          vision,
-          coding,
-          model: provider === 'groq' ? groqModel : undefined,
-          reasoning: preference === 'think' && provider === 'groq',
-          maxTokens: body.guestDemo && !coding ? 2_048 : Math.max(effortTokenBudget, coding ? CODE_GENERATION_MAX_TOKENS : useProModel || flagship ? 32_768 : 16_384),
-          ...streamOptions
-        });
-      if (result) return { ...result, ...(body.enableWebSearch ? { sources: searchResults } : {}) };
+            attachments: body.attachments,
+            vision,
+            coding: coding || websiteBuild,
+            model: provider === 'groq' ? groqModel : undefined,
+            reasoning: (preference === 'think' || effortLevel === 'high' || effortLevel === 'max') && provider === 'groq',
+            timeoutMs: isHeavyTask ? 15_000 : 7_000,
+            maxTokens: body.guestDemo && !coding ? 4_096 : Math.max(effortTokenBudget, coding || websiteBuild ? CODE_GENERATION_MAX_TOKENS : 32_768),
+            ...streamOptions
+          });
+      if (result) {
+        const finalSources = mergeSources(searchResults, result.sources);
+        return { ...result, ...(wantsWebSearch || finalSources.length ? { sources: finalSources } : {}) };
+      }
     } catch (error) {
       if (streamOptions.signal?.aborted) throw error;
       console.warn(`${provider} chat generation failed; trying the next fallback:`, error?.message || 'provider error');
-      if (streamOptions.stream && streamOptions.streamState?.sent) {
-        // Token continuity: preserve partial emission, do not hard-reset
-      }
     }
+  }
+
+  // Never send image uploads to a blind text-only fallback that hallucinates unseen image content
+  if (vision) {
+    throw new Error('Image analysis providers are temporarily busy. Please try again in a moment.');
   }
 
   // Safety net: Pollinations free text generator fallback
   try {
     const pollinationsResult = await tryPollinationsText(messages, streamOptions);
     if (pollinationsResult) {
-      return { ...pollinationsResult, ...(body.enableWebSearch ? { sources: searchResults } : {}) };
+      return { ...pollinationsResult, ...(wantsWebSearch || searchResults.length ? { sources: searchResults } : {}) };
     }
   } catch (error) {
     if (streamOptions.signal?.aborted) throw error;
     console.warn('[Pollinations safety net fallback failed]:', error?.message);
   }
 
-  // Guaranteed graceful response — no prompt ever ends in "Generation failed"
   const gracefulText = "I experienced a momentary load spike across model clusters, but I am ready. Please submit your question again for immediate routing.";
   if (streamOptions.stream && streamOptions.onToken) {
     streamOptions.onToken(gracefulText);
@@ -1025,7 +1170,7 @@ async function generateChat(body, streamOptions = {}) {
     text: gracefulText,
     provider: 'Zulora Resilient Fallback',
     model: 'fallback-cluster',
-    ...(body.enableWebSearch ? { sources: searchResults } : {})
+    ...(wantsWebSearch || searchResults.length ? { sources: searchResults } : {})
   };
 }
 

@@ -35,10 +35,10 @@ export const MANUAL_OPTIONS: ModelOption[] = [
     id: 'gemini-3.8-flash',
     label: 'Gemini 3.8 Flash',
     shortLabel: 'Gemini 3.8',
-    description: 'High token budget (40k) for complex coding, web building & deep research',
+    description: 'High token budget (65k) for complex coding, web building & deep research',
     icon: Zap,
     color: 'text-amber-500',
-    badge: '40k Tokens'
+    badge: '65k Tokens'
   },
   {
     id: 'gemini-3.5-flash-lite',

@@ -11,16 +11,19 @@ import {
   createLatencyWatchdog,
   buildContinuationContext,
   LATENCY_TIMEOUT_MS,
+  HIGH_EFFORT_TIMEOUT_MS,
   CODE_GENERATION_MAX_TOKENS
 } from '../../../lib/ai/router';
 import { MASTER_SYSTEM_PROMPT } from '../../../lib/llm/prompts/systemPrompt';
 import { buildInjectedConnectorContext, ConnectorContextPayload } from '../../../lib/connectors';
 import { isResearchQuery, formatResearchPrompt, getResearchTokenBudget, RESEARCH_TOKEN_BUDGET } from '../../../lib/ai/researchFormatter';
+import { shouldAutoWebSearch, webSearch } from '../../../services/webSearch';
+import { toGeminiInlineData } from '../../../services/aiModels';
 
 // Dynamic effort-level token budget resolver scaling up to 65,536 tokens
 function resolveEffortTokenBudget(effortLevel: string, coding: boolean = false): number {
-  const EFFORT_BUDGETS: Record<string, number> = { low: 4096, medium: 8192, high: 20000, extra: 45000, max: 65536 };
-  let budget = EFFORT_BUDGETS[effortLevel] ?? 8192;
+  const EFFORT_BUDGETS: Record<string, number> = { low: 4096, medium: 16384, high: 32768, extra: 50000, max: 65536 };
+  let budget = EFFORT_BUDGETS[effortLevel] ?? 16384;
   if (coding && budget < 45000) budget = 65536;
   return budget;
 }
@@ -94,34 +97,45 @@ async function streamFromGemini(
   encoder: TextEncoder,
   stats: StreamStats,
   systemInstruction?: string,
-  maxOutputTokens: number = 16384
+  maxOutputTokens: number = 16384,
+  options: { strictModel?: boolean; attachments?: any[]; timeoutMs?: number; enableWebSearch?: boolean } = {}
 ): Promise<boolean> {
   const effectiveMessages = stats.responseText 
     ? buildContinuationContext(messages, stats.responseText)
     : messages;
 
-  const contents = effectiveMessages
-    .filter(m => m.role !== 'system')
-    .map(m => ({
-      role: m.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: String(m.content || '') }]
-    }));
+  const inlineParts = (options.attachments || [])
+    .map(toGeminiInlineData)
+    .filter(Boolean)
+    .map((p: any) => ({ inlineData: { mimeType: p.mimeType, data: p.data } }));
+
+  const nonSystem = effectiveMessages.filter(m => m.role !== 'system');
+  const contents = nonSystem.map((m, idx) => ({
+    role: m.role === 'assistant' ? 'model' : 'user',
+    parts: [
+      { text: String(m.content || '') },
+      ...(m.role === 'user' && inlineParts.length && idx === nonSystem.length - 1 ? inlineParts : [])
+    ]
+  }));
 
   const systemMessage = systemInstruction || messages.find(m => m.role === 'system')?.content || MASTER_SYSTEM_PROMPT;
   const normalizedTargetModel = (model === 'gemini-3.5-flash-lite' || model.includes('lite'))
     ? 'gemini-3.5-flash-lite'
     : 'gemini-3.8-flash';
-  const candidateModels = normalizedTargetModel === 'gemini-3.5-flash-lite'
-    ? ['gemini-3.5-flash-lite', 'gemini-3.8-flash']
-    : ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
-  const rotatedKeys = getRotatedKeys('gemini', GEMINI_KEYS);
+  const candidateModels = options.strictModel
+    ? [normalizedTargetModel, ...(normalizedTargetModel === 'gemini-3.8-flash' ? ['gemini-3.5-flash-lite'] : ['gemini-3.8-flash'])]
+    : normalizedTargetModel === 'gemini-3.5-flash-lite'
+      ? ['gemini-3.5-flash-lite', 'gemini-3.8-flash']
+      : ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+  const rotatedKeys = getRotatedKeys('gemini', GEMINI_KEYS, new Set(), true);
+  const timeoutMs = options.timeoutMs || (normalizedTargetModel === 'gemini-3.8-flash' || inlineParts.length > 0 ? HIGH_EFFORT_TIMEOUT_MS : LATENCY_TIMEOUT_MS);
 
   for (const targetModel of candidateModels) {
     for (const key of rotatedKeys) {
       if (stats.signal?.aborted) return false;
       if (!key) continue;
       const startedAt = Date.now();
-      const fetchSignal = linkedFetchSignal(stats.signal, LATENCY_TIMEOUT_MS);
+      const fetchSignal = linkedFetchSignal(stats.signal, timeoutMs);
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:streamGenerateContent?alt=sse&key=${key}`;
 
@@ -131,6 +145,7 @@ async function streamFromGemini(
           body: JSON.stringify({
             contents: contents.length ? contents : [{ role: 'user', parts: [{ text: 'Hello' }] }],
             ...(systemMessage ? { system_instruction: { parts: [{ text: systemMessage }] } } : {}),
+            ...(options.enableWebSearch && !inlineParts.length ? { tools: [{ google_search: {} }] } : {}),
             generationConfig: {
               temperature: 0.7,
               maxOutputTokens: Math.max(16384, maxOutputTokens)
@@ -153,7 +168,6 @@ async function streamFromGemini(
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
-          // First chunk received within 2 seconds: disarm latency watchdog
           if (!receivedAnyChunk) {
             receivedAnyChunk = true;
             fetchSignal.disarm();
@@ -362,11 +376,24 @@ export async function POST(req: Request) {
 
   // Model Routing & Task Classification - Strict Binding to Client Selection
   const requestedModel = body.modelId || body.modelPreference || body.model || 'auto';
-  const resolved = resolveModelRoute(requestedModel, lastUserPrompt, Boolean(body.driveContext));
-  const { provider, model, isAuto, maxTokens, taskType } = resolved;
+  const bodyAttachments = Array.isArray((body as any).attachments) ? (body as any).attachments : [];
+  const hasAttachments = Boolean(body.driveContext) || bodyAttachments.length > 0;
   const effortLevel = String(body.effortLevel || 'medium').toLowerCase();
+  const resolved = resolveModelRoute(requestedModel, lastUserPrompt, hasAttachments, effortLevel);
+  const { provider, model, isAuto, strictModel, maxTokens, taskType, timeoutMs } = resolved;
   const effortBudget = resolveEffortTokenBudget(effortLevel, taskType === 'coding' || Boolean(body.coding));
   const wantsStream = body.stream !== false;
+
+  // Live web search auto-grounding when requested or needing up-to-date facts
+  const wantsWebSearch = Boolean((body as any).enableWebSearch) || (!hasAttachments && taskType !== 'coding' && shouldAutoWebSearch(lastUserPrompt));
+  let searchSources: any[] = Array.isArray((body as any).searchResults) ? (body as any).searchResults : [];
+  if (wantsWebSearch && !searchSources.length && lastUserPrompt) {
+    try {
+      const searchOut = await webSearch(lastUserPrompt, { fetchSnippets: true });
+      if (searchOut?.context) effectiveSystemPrompt += `\n\n${searchOut.context}`;
+      searchSources = searchOut?.results || [];
+    } catch {}
+  }
 
   // Deep Research 8-Part Structured Output Injection & Token Budget Scaling
   const isResearch = isResearchQuery(lastUserPrompt, requestedModel) || taskType === 'research';
@@ -451,7 +478,12 @@ export async function POST(req: Request) {
 
       // 1. Strict Primary Engine Dispatch
       if (provider === 'gemini') {
-        streamed = await streamFromGemini(messages, model, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget);
+        streamed = await streamFromGemini(messages, model, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget, {
+          strictModel,
+          attachments: bodyAttachments,
+          timeoutMs,
+          enableWebSearch: wantsWebSearch && !hasAttachments && taskType !== 'coding'
+        });
       } else if (provider === 'groq') {
         for (const groqKey of getRotatedKeys('groq', GROQ_KEYS)) {
           if (streamed) break;

@@ -24,11 +24,19 @@ export const GEMINI_MODEL_FALLBACKS = Object.freeze([
 const GEMINI_MODEL_IDS = new Set(GEMINI_MODELS.map(model => model.id));
 
 export function toGeminiInlineData(attachment) {
-  const source = String(attachment?.base64 || '');
+  const source = String(attachment?.base64 || attachment?.url || '');
   const match = source.match(/^data:([^;,]+);base64,([A-Za-z0-9+/=\r\n]+)$/i);
-  const mimeType = String(attachment?.mimeType || match?.[1] || '').toLowerCase();
-  if (!match || !(/^(?:image\/(?:png|jpe?g|webp|gif|heic|heif)|application\/pdf|video\/(?:mp4|webm|mpeg|quicktime))$/i.test(mimeType))) return null;
-  return { mimeType, data: match[2].replace(/\s/g, '') };
+  let mimeType = String(attachment?.mimeType || match?.[1] || '').toLowerCase().trim();
+  if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
+
+  const rawData = match
+    ? match[2].replace(/\s/g, '')
+    : (attachment?.data ? String(attachment.data).replace(/\s/g, '') : '');
+
+  if (!rawData || !(/^(?:image\/(?:png|jpeg|webp|gif|heic|heif)|application\/pdf|video\/(?:mp4|webm|mpeg|quicktime))$/i.test(mimeType))) {
+    return null;
+  }
+  return { mimeType, data: rawData };
 }
 
 export function normalizeGeminiModelId(value) {
@@ -42,15 +50,15 @@ export function estimateTextTokens(value) {
 
 /**
  * Strict image generation & media viewing intent detection.
- * Matches terms like "show image", "photo of", "picture of", "generate image",
- * "show me apple image", "draw a sunset", etc.
+ * Excludes inline technical diagrams/charts/ray diagrams/schematics which should
+ * render cleanly inline as HTML/SVG instead of calling an image generator.
  */
 export function isImageGenIntent(value) {
   const p = String(value || '').trim().toLowerCase();
   if (!p) return false;
 
-  // Negative check: coding, HTML tags, or explanatory queries about images
-  if (/\b(?:how to|explain|what is|why is|code an? image|html image|img tag|read image|ocr|analyze image|extract text)\b/i.test(p)) {
+  // Negative checks: explanations, code, or technical/scientific diagrams
+  if (/\b(?:how to|explain|what is|why is|code an? image|html image|img tag|read image|ocr|analy[sz]e(?:\s+this)?\s+image|describe(?:\s+this)?\s+image|extract text|what(?:'s| is) in (?:this|the) image|diagram|flowchart|flow\s*chart|schematic|waveform|oscilloscope|ray\s+diagram|circuit|architecture\s+diagram|block\s+diagram)\b/i.test(p)) {
     return false;
   }
 
@@ -59,12 +67,12 @@ export function isImageGenIntent(value) {
     return true;
   }
 
-  // 2. "Show [anything] image/photo/picture" e.g. "show me apple image", "show apple photo", "show sunset picture"
+  // 2. "Show [anything] image/photo/picture"
   if (/\bshow\s+(?:me\s+)?.*?\b(?:image|photo|picture|wallpaper|artwork|portrait|drawing|sketch)\b/i.test(p)) {
     return true;
   }
 
-  // 3. "[action] ... [image keyword]" e.g. "generate a red car picture", "create an apple image", "draw a lion"
+  // 3. "[action] ... [image keyword]"
   if (/\b(?:generate|create|render|draw|paint|design|sketch|make)\b.*?\b(?:image|photo|picture|wallpaper|illustration|artwork|portrait|logo|avatar|drawing)\b/i.test(p)) {
     return true;
   }
@@ -74,7 +82,7 @@ export function isImageGenIntent(value) {
     return true;
   }
 
-  // 5. Short queries ending with image keyword, e.g. "apple image", "cute cat photo", "car wallpaper"
+  // 5. Short queries ending with image keyword
   const words = p.split(/\s+/);
   if (words.length <= 6 && /\b(?:image|photo|picture|wallpaper|artwork)$/i.test(p)) {
     return true;
@@ -84,13 +92,12 @@ export function isImageGenIntent(value) {
 }
 
 export function isCodeGenerationPrompt(value) {
-  // Bypasses code generation output if the user is asking for an image!
   if (isImageGenIntent(value)) return false;
-  return /(?:\bcode\b|\bhtml\b|\bcss\b|\bjavascript\b|\btypescript\b|\breact\b|\bfunction\b|\bfrontend\b|\bweb development\b|\bbuild\s+(?:a\s+)?(?:mobile\s+)?(?:website|web app|application|app|site|ui|tool|dashboard)\b|\bwebsite\b|\bwebpage\b|\bweb app\b|\blanding page\b|\binteractive app\b|\bcomplete application\b|\bportfolio site\b)/i.test(String(value || ''));
+  return /(?:\bcode\b|\bhtml\b|\bcss\b|\bjavascript\b|\btypescript\b|\breact\b|\bfunction\b|\bfrontend\b|\bweb development\b|\bbuild\s+(?:a\s+|an\s+|me\s+)?(?:[\w-]+\s+){0,3}(?:website|web\s*app|application|app|site|ui|tool|dashboard|portfolio|landing\s+page)\b|\bwebsite\b|\bwebpage\b|\bweb app\b|\blanding page\b|\bportfolio\b|\binteractive app\b|\bcomplete application\b)/i.test(String(value || ''));
 }
 
 export function isWebsiteGenerationPrompt(value) {
   const prompt = String(value || '');
-  return /\b(?:build|create|make|design|develop|generate|code)\b.{0,80}\b(?:website|web\s*site|webpage|landing\s+page|web\s+app|site)\b/i.test(prompt)
-    || /\b(?:website|webpage|landing\s+page)\b.{0,70}\b(?:from\s+scratch|with\s+html|single[- ]file|responsive|interactive)\b/i.test(prompt);
+  return /\b(?:build|create|make|design|develop|generate|code)\b.{0,80}\b(?:website|web\s*site|webpage|landing\s+page|web\s+app|portfolio|dashboard|saas|site)\b/i.test(prompt)
+    || /\b(?:website|webpage|landing\s+page|portfolio)\b.{0,70}\b(?:from\s+scratch|with\s+html|single[- ]file|responsive|interactive|full)\b/i.test(prompt);
 }

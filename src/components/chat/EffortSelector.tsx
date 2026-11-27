@@ -39,31 +39,31 @@ export const EFFORT_OPTIONS: EffortOption[] = [
     id: 'medium',
     label: 'Medium Effort',
     shortLabel: 'Medium',
-    description: 'Balanced depth for everyday tasks.',
+    description: 'Balanced depth for everyday tasks (16k tokens).',
     icon: Zap,
     color: 'text-sky-500',
-    tokenBudget: 8192,
-    badge: '8k'
+    tokenBudget: 16384,
+    badge: '16k'
   },
   {
     id: 'high',
     label: 'High Effort',
     shortLabel: 'High',
-    description: 'Deep reasoning for code & analysis (20k tokens).',
+    description: 'Deep reasoning for code & analysis (32k tokens).',
     icon: Brain,
     color: 'text-violet-500',
-    tokenBudget: 20000,
-    badge: '20k'
+    tokenBudget: 32768,
+    badge: '32k'
   },
   {
     id: 'extra',
     label: 'Extra Effort',
     shortLabel: 'Extra',
-    description: 'Research-grade output, full 8-part Zulora format (40k).',
+    description: 'Research-grade output, full 8-part Zulora format (50k).',
     icon: Flame,
     color: 'text-amber-500',
-    tokenBudget: 40000,
-    badge: '40k'
+    tokenBudget: 50000,
+    badge: '50k'
   },
   {
     id: 'max',
@@ -87,8 +87,8 @@ export function getEffortOption(id: string): EffortOption {
 export function resolveTokenBudget(effortLevel: string, coding = false, research = false): number {
   const effort = getEffortOption(effortLevel);
   let budget = effort.tokenBudget;
-  // Boost heavy task types to at least 20k for high/extra/max
-  if ((coding || research) && budget < 20000) budget = 20000;
+  // Scale complex coding/website/research tasks cleanly up to 65k tokens
+  if (coding || research) budget = Math.max(budget, 65536);
   return budget;
 }
 

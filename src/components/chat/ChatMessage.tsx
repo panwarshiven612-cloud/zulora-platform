@@ -1,4 +1,5 @@
 import React from 'react';
+import { cleanMathAndFormatting } from '../../lib/formatters/cleanResponseText';
 
 export interface ChatMessageProps {
   role: 'user' | 'assistant' | 'system';
@@ -41,7 +42,7 @@ export function ChatMessageContainer({ role, content, model, provider, className
           : 'glass-pearl dark:glass-dark border border-white/60 dark:border-slate-700/60 rounded-tl-sm text-slate-800 dark:text-slate-200'
       }`}>
         <div className="prose-chat w-full min-w-0 max-w-full overflow-x-auto break-words">
-          {children || content}
+          {children || (isUser ? content : cleanMathAndFormatting(content))}
         </div>
       </div>
     </div>

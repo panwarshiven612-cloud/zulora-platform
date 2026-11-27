@@ -61,12 +61,14 @@ import { driveAuth } from '../config/firebaseDrive';
 import { isCodeGenerationPrompt, isImageGenIntent } from '../services/aiModels';
 import { firestoreService, deriveChatTitle } from '../services/firestoreService';
 import { db } from '../services/firebase';
-import { readFileAsDataUrl } from '../services/imageUtils';
+import { readFileAsDataUrl, imageFileToDataUrl } from '../services/imageUtils';
 import { uploadGeneratedAssetToDrive } from '../services/zuloraDriveService';
 import { executeVideoAgent } from '../lib/agents/video';
 import { isExplicitBrowserAutomationIntent } from '../services/browserAutomationIntent';
 import { checkExtensionConnected, executeCommand } from '../services/browserAgentEngine';
 import CodeArtifactRunner from './CodeArtifactRunner';
+import DiagramViewer from './chat/DiagramViewer';
+import { cleanMathAndFormatting, classifyVisualBlock } from '../lib/formatters/cleanResponseText';
 import ModelSelector from './ModelSelector';
 import { DEFAULT_EFFORT, EFFORT_STORAGE_KEY, getEffortOption, resolveTokenBudget } from './chat/EffortSelector';
 import { requestNotificationPermission, sendCompletionNotification } from '../lib/firebase/notifications';
@@ -181,12 +183,13 @@ const attachWebCitations = (content, sources = []) => {
     try { return ['https:', 'http:'].includes(new URL(source.url).protocol); } catch { return false; }
   }).slice(0, 8);
   if (!validSources.length) return text;
-  const missing = validSources.filter(source => !text.includes(`](${new URL(source.url).href})`));
+  const missing = validSources.filter(source => !text.includes(`](${new URL(source.url).href})`) && !text.includes(new URL(source.url).href));
   if (!missing.length) return text;
-  return `${text.trim()}\n\n**Sources**\n${missing.map(source => {
+  return `${text.trim()}\n\n---\n### Sources\n${missing.map((source, idx) => {
     const url = new URL(source.url).href;
-    const title = String(source.title || new URL(url).hostname).replace(/[\[\]\\]/g, '').trim();
-    return `- [${title || new URL(url).hostname}](${url})`;
+    const hostname = new URL(url).hostname.replace(/^www\./, '');
+    const title = String(source.title || hostname).replace(/[\[\]\\]/g, '').trim();
+    return `${idx + 1}. [${title || hostname}](${url}) *(${hostname})*`;
   }).join('\n')}`;
 };
 
@@ -309,7 +312,8 @@ CodeBlock.displayName = 'CodeBlock';
 /* ============================================================
    MARKDOWN RENDERER
    ============================================================ */
-const MarkdownContent = memo(({ content }) => {
+const MarkdownContent = memo(({ content, promptContext = '' }) => {
+  const cleanedContent = React.useMemo(() => cleanMathAndFormatting(content), [content]);
   return (
     <div className="prose-chat min-w-0 max-w-full overflow-x-auto">
       <ReactMarkdown
@@ -317,15 +321,22 @@ const MarkdownContent = memo(({ content }) => {
         components={{
           code({ node, inline, className, children, ...props }) {
             const match = /language-(\w+)/.exec(className || '');
-            const lang = match ? match[1] : '';
-            if (!inline && (match || String(children).includes('\n'))) {
-              if (['html', 'css', 'js', 'javascript', 'svg'].includes(lang.toLowerCase())) {
-                return <CodeArtifactRunner language={lang.toLowerCase()} code={String(children).replace(/\n$/, '')} />;
+            const lang = match ? match[1].toLowerCase() : '';
+            const rawCode = String(children).replace(/\n$/, '');
+            if (!inline && (match || rawCode.includes('\n'))) {
+              if (['html', 'css', 'js', 'javascript', 'svg'].includes(lang)) {
+                const blockKind = classifyVisualBlock(rawCode, lang, promptContext);
+                if (blockKind === 'diagram') {
+                  return <DiagramViewer language={lang} code={rawCode} />;
+                }
+                if (blockKind === 'sandbox') {
+                  return <CodeArtifactRunner language={lang} code={rawCode} />;
+                }
               }
               return (
                 <CodeBlock
                   language={lang}
-                  value={String(children).replace(/\n$/, '')}
+                  value={rawCode}
                 />
               );
             }
@@ -416,7 +427,7 @@ const MarkdownContent = memo(({ content }) => {
           },
         }}
       >
-        {content}
+        {cleanedContent}
       </ReactMarkdown>
     </div>
   );
@@ -444,7 +455,7 @@ const TypingIndicator = () => (
 /* ============================================================
    MESSAGE BUBBLE
    ============================================================ */
-const MessageBubble = memo(({ message, index, onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], onReconnect }) => {
+const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], onReconnect }) => {
   const isUser = message.role === 'user';
   const timestamp = message.timestamp
     ? new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -535,8 +546,8 @@ const MessageBubble = memo(({ message, index, onCopy, onSpeak, onEdit, isSpeakin
               />
               {(() => {
                 const art = !message.streaming && message.role === 'assistant' ? detectMotionArtifact(message.content) : null;
-                if (art && art.hasArtifact) return React.createElement(React.Fragment, null, React.createElement(MotionArtifact, { htmlCode: art.htmlCode, title: art.title }), React.createElement(MarkdownContent, { content: art.cleanedText }));
-                return React.createElement(MarkdownContent, { content: message.content });
+                if (art && art.hasArtifact) return React.createElement(React.Fragment, null, React.createElement(MotionArtifact, { htmlCode: art.htmlCode, title: art.title }), React.createElement(MarkdownContent, { content: art.cleanedText, promptContext }));
+                return React.createElement(MarkdownContent, { content: message.content, promptContext });
               })()}
               {message.emailDispatch?.success && <div role="status" className="mt-3 flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-emerald-900 shadow-sm dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-emerald-100">
                 <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full bg-emerald-600 text-white"><Check className="h-3.5 w-3.5" /></span>
@@ -1043,9 +1054,10 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
     if (!pending) {
       if (isPdfAttachment(file) && file.size > 3 * 1024 * 1024) {
         pending = Promise.reject(new Error('PDFs must be 3 MB or smaller to attach. Save a smaller copy and try again.'));
+      } else if (isImageAttachment(file)) {
+        // Compress high-res images safely under 1.2 MB so base64 JSON stays well within serverless limits
+        pending = imageFileToDataUrl(file, { maxDimension: 1800, maxBytes: 1_200_000, signal });
       } else {
-        // Keep original image/video bytes; native multimodal input avoids
-        // canvas resizing and frame extraction before the model request.
         pending = readFileAsDataUrl(file, signal);
       }
       preparedAttachmentDataRef.current.set(file, pending);
@@ -2129,6 +2141,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
                     <MessageBubble
                       message={msg}
                       index={i}
+                      promptContext={messages.slice(0, i).reverse().find(m => m.role === 'user')?.displayContent || messages.slice(0, i).reverse().find(m => m.role === 'user')?.content || ''}
                       onCopy={handleCopy}
                       onSpeak={handleSpeak}
                       onEdit={handleEditPrompt}

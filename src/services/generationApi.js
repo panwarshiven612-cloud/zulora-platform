@@ -21,7 +21,7 @@ export async function requestGeneration(action, payload, currentUser, endpoint =
   }
 
   let response;
-  const timeoutMs = action === 'video' ? 52_000 : action === 'image' ? 48_000 : 35_000;
+  const timeoutMs = action === 'video' ? 90_000 : action === 'image' ? 60_000 : 120_000;
   const controller = new AbortController();
   const abortFromCaller = () => controller.abort(externalSignal?.reason);
   if (externalSignal?.aborted) controller.abort(externalSignal.reason);

@@ -124,7 +124,7 @@ export async function transcribe_video(file, onProgress, signal) {
     if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
     if (!key) continue;
     try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=${key}`, {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${key}`, {
         method: 'POST',
         signal,
         headers: { 'Content-Type': 'application/json' },

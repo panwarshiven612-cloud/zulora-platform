@@ -185,7 +185,7 @@ export function detectMotionArtifact(content) {
   const text = String(content || '');
   if (!text) return { hasArtifact: false, htmlCode: '', cleanedText: text, title: '' };
 
-  const fencePattern = /```(?:html|canvas|animation|motion|svg)[\s]*\n([\s\S]*?)```/gi;
+  const fencePattern = /```(?:html|canvas|animation|motion)[\s]*\n([\s\S]*?)```/gi;
   let match;
   let htmlCode = '';
   let cleanedText = text;
@@ -193,14 +193,13 @@ export function detectMotionArtifact(content) {
 
   while ((match = fencePattern.exec(text)) !== null) {
     const code = (match[1] || '').trim();
-    // Only treat as motion artifact if it contains canvas, animation, or requestAnimationFrame keywords
-    const isMotion = (
-      /<canvas[\s>]/i.test(code) ||
-      /requestAnimationFrame/i.test(code) ||
-      /@keyframes/i.test(code) ||
-      /animation\s*:/i.test(code) ||
-      /ctx\.(fill|stroke|arc|beginPath|moveTo|lineTo)/i.test(code) ||
-      /\.animate\(/i.test(code)
+    // Only extract as top-level MotionArtifact player for genuine animated video/motion
+    // scenes (renderFrame/renderAt/requestAnimationFrame + timeline/particles), NOT static
+    // explanation diagrams (optics, circuits, waveforms, architecture) which render inline.
+    const looksLikeExplanationDiagram = /\b(?:ray\s+diagram|lens|circuit|op[- ]?amp|waveform|oscilloscope|block\s+diagram|architecture|flowchart|schematic|resistor|capacitor)\b/i.test(text);
+    const isMotion = !looksLikeExplanationDiagram && (
+      /window\.renderFrame|window\.renderAt|window\.DURATION/i.test(code) ||
+      (/<canvas[\s>]/i.test(code) && /requestAnimationFrame/i.test(code))
     );
     if (code && isMotion) {
       htmlCode = code;
