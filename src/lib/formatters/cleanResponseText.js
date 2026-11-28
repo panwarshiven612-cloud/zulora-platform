@@ -346,7 +346,7 @@ export function classifyVisualBlock(code, language = '', promptContext = '') {
   if (!src) return 'code';
 
   // Explicit prompt signals
-  const wantsWebsiteOrPortfolio = /\b(?:website|web\s*site|webpage|landing\s+page|portfolio|web\s*app|dashboard|e-?commerce|saas|personal\s+site|ui\s+clone)\b/i.test(prompt);
+  const wantsWebsiteOrPortfolio = /\b(?:website|web\s*site|webpage|landing\s+page|portfolio|web\s*app|dashboard|e-?commerce|saas|personal\s+site|ui\s+clone|3d\s*game|game|three\.?js|webgl|simulation)\b/i.test(prompt);
   const wantsCodeExplicitly = /\b(?:give me the code|show me the code|source code|raw html|code only|write html|write css|write javascript|how to code)\b/i.test(prompt);
   const wantsDiagram = /\b(?:diagram|schematic|waveform|ray\s+diagram|circuit|optics|flowchart|flow\s*chart|architecture|block\s+diagram|blockdiagram|topology|cycle|graph|chart|plot|visuali[sz]e|illustrate|explain\s+with)\b/i.test(prompt);
 

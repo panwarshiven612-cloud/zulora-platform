@@ -54,26 +54,19 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { doc, setDoc } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import { apiRouter } from '../services/apiRouter';
-import connectorManager from '../services/connectorManager';
-import { detectConnectorTask, executeConnectorTask } from '../services/backgroundConnectorEngine';
-import { executeDriveChatIntent, getDriveSystemContext } from '../services/driveChatTools';
-import { driveAuth } from '../config/firebaseDrive';
+import { classifySearchIntent } from '../lib/search/searchClassifier';
 import { isCodeGenerationPrompt, isImageGenIntent } from '../services/aiModels';
 import { firestoreService, deriveChatTitle } from '../services/firestoreService';
 import { db } from '../services/firebase';
 import { readFileAsDataUrl, imageFileToDataUrl } from '../services/imageUtils';
-import { uploadGeneratedAssetToDrive } from '../services/zuloraDriveService';
-import { executeVideoAgent } from '../lib/agents/video';
-import { isExplicitBrowserAutomationIntent } from '../services/browserAutomationIntent';
-import { checkExtensionConnected, executeCommand } from '../services/browserAgentEngine';
 import CodeArtifactRunner from './CodeArtifactRunner';
 import DiagramViewer from './chat/DiagramViewer';
+import SourcesDrawer from './chat/SourcesDrawer';
 import { cleanMathAndFormatting, classifyVisualBlock } from '../lib/formatters/cleanResponseText';
 import ModelSelector from './ModelSelector';
 import { DEFAULT_EFFORT, EFFORT_STORAGE_KEY, getEffortOption, resolveTokenBudget } from './chat/EffortSelector';
 import { requestNotificationPermission, sendCompletionNotification } from '../lib/firebase/notifications';
 import ChatInput from './chat/ChatInput';
-import ConnectorsModal from './ConnectorsModal';
 import GuestGateModal from './GuestGateModal';
 import { AdBanner } from './ads/AdBanner';
 import { SponsoredCard } from './ads/SponsoredCard';
@@ -116,35 +109,41 @@ const isImageAttachment = file => attachmentMimeType(file).startsWith('image/');
 const isPdfAttachment = file => attachmentMimeType(file) === 'application/pdf';
 const getZuloraEngineLabel = (model = '', provider = '', effort = '') => {
   const rawModel = String(model || '').trim();
-  const value = `${rawModel} ${provider}`.toLowerCase().replace(/[_-]+/g, ' ');
+  const rawProvider = String(provider || '').trim();
+  const value = `${rawModel} ${rawProvider}`.toLowerCase().replace(/[_-]+/g, ' ');
+  const isFallback = /fallback/i.test(rawProvider);
+  const fallbackTag = isFallback ? ' (Fallback)' : '';
+
   if (/instant reply/.test(value)) return 'Zulora Instant Reply';
   if (/selecting model|generating/.test(value) || !rawModel || rawModel.toLowerCase() === 'auto') return 'Selecting model';
-  if (/^(?:pro|think)$/.test(rawModel.toLowerCase())) return 'Gemini Pro (Research)';
-  if (rawModel.toLowerCase() === 'groq') return 'Groq LPU | Instant Hardware';
-  if (rawModel.toLowerCase() === 'openrouter') return 'OpenRouter | Multi-LLM';
-  if (/zulora video engine/.test(value)) return 'Zulora Video Engine';
-  if (/computer plugin|computer agent/.test(value)) return 'Computer Agent';
-  if (/native api connectors|connector/.test(value)) return rawModel || 'Google Workspace Connector';
+  if (/^(?:pro|think)$/.test(rawModel.toLowerCase())) return `Gemini 3.8 Flash${fallbackTag}`;
+  if (rawModel.toLowerCase() === 'groq') return `Groq LPU${fallbackTag}`;
+  if (rawModel.toLowerCase() === 'openrouter') return `OpenRouter | Multi-LLM${fallbackTag}`;
+  if (/zulora video engine/.test(value)) return 'Zulora Motion Studio';
 
   const modelId = rawModel.toLowerCase();
   if (modelId === 'gemini-3.8-flash' || modelId === 'gemini 3.8 flash' || (modelId.includes('3.8') && modelId.includes('flash'))) {
     const effortText = effort ? `${effort.charAt(0).toUpperCase() + effort.slice(1)} Effort (65k Tokens)` : 'High Effort (65k Tokens)';
-    return `Gemini 3.8 Flash | ${effortText}`;
+    return `Gemini 3.8 Flash | ${effortText}${fallbackTag}`;
   }
   if (modelId === 'gemini-3.5-flash-lite' || modelId === 'gemini 3.5 flash lite' || (modelId.includes('3.5') && modelId.includes('lite'))) {
-    return 'Gemini 3.5 Flash Lite | Ultra Fast';
+    return `Gemini 3.5 Flash Lite | Ultra Fast${fallbackTag}`;
   }
-  if (/groq|llama/.test(value)) return 'Groq LPU | Instant Hardware';
-  if (/openrouter/.test(value)) return 'OpenRouter | Multi-LLM';
+  if (/groq|llama|gpt-oss/.test(value) && /groq/i.test(rawProvider)) {
+    return `Groq LPU (${rawModel})${fallbackTag}`;
+  }
+  if (/openrouter/i.test(rawProvider)) {
+    return `OpenRouter (${rawModel.split('/').at(-1)})${fallbackTag}`;
+  }
 
-  const cleanModelName = value => value.replace(/[-_]+/g, ' ')
+  const cleanModelName = v => v.replace(/[-_]+/g, ' ')
     .replace(/\b(llama|flash|lite|pro|preview|versatile|instruct|small|latest|cerebras)\b/gi, word => word[0].toUpperCase() + word.slice(1).toLowerCase())
     .replace(/\b(\d+(?:\.\d+)?)b\b/gi, '$1B');
   const prettyModel = modelId.startsWith('gemini-')
     ? `Gemini ${cleanModelName(modelId.slice('gemini-'.length))}`
     : cleanModelName(modelId.includes('/') ? modelId.split('/').at(-1) : modelId);
 
-  if (/gemini/.test(value) || modelId.startsWith('gemini-')) return prettyModel;
+  if (/gemini/.test(value) || modelId.startsWith('gemini-')) return `${prettyModel}${fallbackTag}`;
   if (/pollinations/.test(value)) return `Pollinations AI (${prettyModel || 'Mistral'})`;
   if (/zulora resilient fallback|fallback cluster|system safe/.test(value)) return 'Zulora Fallback';
   return rawModel;
@@ -179,6 +178,7 @@ const safeChatError = error => {
 };
 const attachWebCitations = (content, sources = []) => {
   const text = String(content || '');
+  if (/^#{1,3}\s*sources\b/im.test(text)) return text;
   const validSources = sources.filter(source => {
     try { return ['https:', 'http:'].includes(new URL(source.url).protocol); } catch { return false; }
   }).slice(0, 8);
@@ -193,11 +193,12 @@ const attachWebCitations = (content, sources = []) => {
   }).join('\n')}`;
 };
 
-const COMPLEX_CHAT_INTENT = /\b(?:research|deep dive|latest|recent news|source|citation|compare|benchmark|analy[sz]e|audit|architecture|implement|build|code|script|debug|step by step|multi[- ]step|workflow|automate|gmail|inbox|calendar|spreadsheet|google sheets|google drive|workspace|forms|send email|draft email|upload to drive|generate|create|render|animate|video|image|photo|picture|write me|plan)\b/i;
+const COMPLEX_CHAT_INTENT = /\b(?:research|deep dive|latest|recent news|source|citation|compare|benchmark|analy[sz]e|audit|architecture|implement|build|code|script|debug|step by step|multi[- ]step|workflow|generate|create|render|animate|video|image|photo|picture|3d|three\.?js|webgl|game|write me|plan|tell me about)\b/i;
 const isSimpleChatRequest = (prompt, { attachments = [], webSearch = false } = {}) => {
   const text = String(prompt || '').trim();
   if (!text || attachments.length || webSearch || text.length > 360 || isCodeGenerationPrompt(text)
-    || isImageGenIntent(text) || isVideoGenIntent(text) || detectConnectorTask(text)
+    || isImageGenIntent(text) || isVideoGenIntent(text)
+    || classifySearchIntent(text, { enableWebSearch: webSearch, hasAttachments: Boolean(attachments.length) }).shouldSearch
     || COMPLEX_CHAT_INTENT.test(text)) return false;
   return (text.match(/[.!?]+(?=\s|$)/g) || []).length <= 3;
 };
@@ -539,7 +540,6 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
               <ThoughtProcess 
                 steps={message.thinkingSteps} 
                 isStreaming={message.streaming} 
-                sources={message.sources}
                 queryTime={message.queryTime}
                 model={message.model}
                 provider={message.provider}
@@ -549,6 +549,12 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
                 if (art && art.hasArtifact) return React.createElement(React.Fragment, null, React.createElement(MotionArtifact, { htmlCode: art.htmlCode, title: art.title }), React.createElement(MarkdownContent, { content: art.cleanedText, promptContext }));
                 return React.createElement(MarkdownContent, { content: message.content, promptContext });
               })()}
+              {!message.streaming && (
+                <SourcesDrawer
+                  sources={message.sources}
+                  images={message.images}
+                />
+              )}
               {message.emailDispatch?.success && <div role="status" className="mt-3 flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-emerald-900 shadow-sm dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-emerald-100">
                 <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full bg-emerald-600 text-white"><Check className="h-3.5 w-3.5" /></span>
                 <span className="min-w-0"><span className="block text-xs font-bold">Email dispatched successfully</span><span className="mt-0.5 block break-all text-[11px]">To: {message.emailDispatch.to}</span>{message.emailDispatch.subject && <span className="mt-0.5 block text-[11px] text-emerald-800/80 dark:text-emerald-200/80">Subject: {message.emailDispatch.subject}</span>}</span>
@@ -762,10 +768,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   const [showModelMenu, setShowModelMenu] = useState(false);
   const [effortLevel, setEffortLevel] = useState(() => { try { return localStorage.getItem(EFFORT_STORAGE_KEY) || DEFAULT_EFFORT; } catch { return DEFAULT_EFFORT; } });
   const [showEffortMenu, setShowEffortMenu] = useState(false);
-  const [showConnectorsModal, setShowConnectorsModal] = useState(false);
-  const [connectorReauthProvider, setConnectorReauthProvider] = useState('');
-  const [connectorContext, setConnectorContext] = useState('');
-  const [driveConnected, setDriveConnected] = useState(Boolean(driveAuth.currentUser));
   const [showScrollBtn, setShowScrollBtn] = useState(false);
   const [isAtBottom, setIsAtBottom] = useState(true);
   const [queryTime, setQueryTime] = useState(null);
@@ -861,27 +863,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   }, [currentUser?.uid]);
 
   useEffect(() => {
-    let active = true;
-    const refreshConnectorContext = () => {
-      if (!active) return;
-      const driveConnected = Boolean(driveAuth.currentUser);
-      setDriveConnected(driveConnected);
-      setConnectorContext([
-        connectorManager.getActiveConnectorContext(driveConnected),
-        getDriveSystemContext(driveConnected)
-      ].join('\n\n'));
-    };
-    refreshConnectorContext();
-    window.addEventListener('zulora-connectors-changed', refreshConnectorContext);
-    const unsubscribe = onAuthStateChanged(driveAuth, refreshConnectorContext);
-    return () => {
-      active = false;
-      window.removeEventListener('zulora-connectors-changed', refreshConnectorContext);
-      unsubscribe();
-    };
-  }, [currentUser?.uid]);
-
-  useEffect(() => {
     const nextSessionId = activeSession?.id || '';
     const previousSessionId = lastActiveSessionIdRef.current;
     if (previousSessionId !== nextSessionId && (previousSessionId || !nextSessionId)) {
@@ -898,31 +879,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   useEffect(() => () => {
     for (const url of messagePreviewUrlsRef.current) URL.revokeObjectURL(url);
     messagePreviewUrlsRef.current.clear();
-  }, []);
-
-  useEffect(() => {
-    const onFormResponses = event => {
-      const responses = Array.isArray(event.detail?.responses) ? event.detail.responses : [];
-      const formId = String(event.detail?.formId || '');
-      const context = JSON.stringify(responses.slice(0, 20), null, 2).slice(0, 18_000);
-      setInputPrompt(previous => [
-        previous.trim(),
-        `Please summarize these Google Forms responses${formId ? ` (form ${formId})` : ''}:\n\n${context}`
-      ].filter(Boolean).join('\n\n'));
-      setShowConnectorsModal(false);
-      window.requestAnimationFrame(() => textareaRef.current?.focus());
-    };
-    window.addEventListener('zulora-form-responses', onFormResponses);
-    return () => window.removeEventListener('zulora-form-responses', onFormResponses);
-  }, []);
-
-  useEffect(() => {
-    const onReconnect = event => {
-      setConnectorReauthProvider(String(event.detail?.provider || 'Google service'));
-      setShowConnectorsModal(true);
-    };
-    window.addEventListener('zulora-connector-reauth-required', onReconnect);
-    return () => window.removeEventListener('zulora-connector-reauth-required', onReconnect);
   }, []);
 
   useEffect(() => {
@@ -1510,23 +1466,19 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       }
       if (generationController.signal.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
       if (!simpleQuery) pushThinkingStep('Analyzing request...', 'done');
-      const detectedConnector = simpleQuery ? null : detectConnectorTask(basePrompt);
-      const trackEmailAction = false; // Legacy email connector disabled
-      const browserTask = null; // Computer Plugin removed
-      const modelToolProvider = false; // Legacy connector routing disabled
-      const connectorTask = null; // Legacy email connector disabled
-      const driveTask = null; // Legacy Drive chat disabled
-      const directTask = null; // All legacy connector tasks purged
 
-      // MODULE 2: In-chat image/video generation & editing intercept
       const hasImageAttach = attachmentPayloads.some(p => p.mimeType?.startsWith('image/'));
+      const searchIntent = classifySearchIntent(basePrompt, {
+        enableWebSearch,
+        hasAttachments: hasImageAttach || attachmentPayloads.length > 0,
+        isCoding: codeGenerationRequest
+      });
       const videoAttachFile = attachments.find(file => attachmentMimeType(file).startsWith('video/'));
       const hasVideoAttach = Boolean(videoAttachFile) || attachmentPayloads.some(p => p.mimeType?.startsWith('video/'));
-      const videoEditRequest = !directTask && hasVideoAttach && isVideoEditIntent(basePrompt);
-      const imageGenRequest = !directTask && !videoEditRequest && (isImageGenIntent(basePrompt) || isImageEditIntent(basePrompt, hasImageAttach));
-      const videoGenRequest = !directTask && !imageGenRequest && !videoEditRequest && isVideoGenIntent(basePrompt);
+      const videoEditRequest = hasVideoAttach && isVideoEditIntent(basePrompt);
+      const imageGenRequest = !videoEditRequest && !searchIntent.wantsImages && (isImageGenIntent(basePrompt) || isImageEditIntent(basePrompt, hasImageAttach));
 
-      if (guestMode && !currentUser?.uid && (imageGenRequest || videoGenRequest || videoEditRequest)) {
+      if (guestMode && !currentUser?.uid && (imageGenRequest || videoEditRequest)) {
         setShowGuestUpgrade(true);
         return;
       }
@@ -1540,12 +1492,12 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
 
           const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
           setQueryTime(elapsed);
-          pushThinkingStep('Video editing complete! Saved to Drive', 'done', '100%');
+          pushThinkingStep('Video editing complete!', 'done', '100%');
 
           const aiMsg = {
             id: assistantId,
             role: 'assistant',
-            content: `Here is your edited video with synced kinetic captions and motion graphics! 🎬\n\n* **Canvas:** 1080x1920 (9:16 Vertical Reel)\n* **Audio/Speech:** Synced Hinglish Roman script captions\n* **Status:** Saved to Zulora Drive & Media Library\n\nYou can play it directly, download using the button below, or ask to tweak fonts, colors, or pacing!`,
+            content: `Here is your edited video with synced kinetic captions and motion graphics! 🎬\n\n* **Canvas:** 1080x1920 (9:16 Vertical Reel)\n* **Audio/Speech:** Synced Hinglish Roman script captions\n* **Status:** Saved to Media Library\n\nYou can play it directly, download using the button below, or ask to tweak fonts, colors, or pacing!`,
             timestamp: Date.now(),
             model: 'Zulora Video Studio',
             provider: 'Video Motion Engine',
@@ -1565,7 +1517,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           return;
         } catch (editErr) {
           pushThinkingStep('Video editing error', 'error', editErr.message);
-          // fall through to LLM
         }
       }
 
@@ -1580,28 +1531,19 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           if (currentUser?.uid) {
             await firestoreService.saveAsset(currentUser.uid, { type: 'image', url: imgUrl, prompt: basePrompt, provider: imgResult.provider || 'Zulora AI' })
               .catch(error => console.warn('Generated image could not be added to the Library:', error.message));
+            assetNotice = '\n\nAdded to your Zulora Library.';
           }
-          if (driveAuth.currentUser) {
-            try {
-              const driveFile = await uploadGeneratedAssetToDrive({ type: 'image', url: imgUrl, fileName: `zulora-image-${Date.now()}.png`, folderPath: 'Generated Media' });
-              assetNotice = `\n\nSaved to your Zulora Library and Drive as ${driveFile.name || 'a generated image'}.`;
-            } catch (error) {
-              assetNotice = `\n\nAdded to your Zulora Library. Drive sync failed: ${error.message}`;
-            }
-          } else if (currentUser?.uid) assetNotice = '\n\nAdded to your Zulora Library.';
           const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
           setQueryTime(elapsed);
           pushThinkingStep('Image ready', 'done');
           const aiMsg = {
             id: assistantId, role: 'assistant',
-            content: `Here's your AI-generated image! 🎨\n\n![${basePrompt}](${imgUrl})\n\n[📥 **Download File**](${imgUrl}) &nbsp;•&nbsp; [↗ **Open Full Resolution**](${imgUrl})\n\n*Generated by Zulora AI*`,
+            content: `Here's your AI-generated image!\n\n*Generated by Zulora AI*${assetNotice}`,
             timestamp: Date.now(), model: 'Zulora Image AI',
             provider: 'Zulora AI',
             generatedImageUrl: imgUrl, queryTime: elapsed,
             thinkingSteps: shouldShowThinkingBox ? [...thinkingSteps] : undefined
           };
-          aiMsg.content = `Here's your AI-generated image!\n\n*Generated by Zulora AI*`;
-          aiMsg.content += assetNotice;
           const finalMessages = [...newMessages.filter(message => message.id !== assistantId), aiMsg];
           logMessage(aiMsg);
           if (isRequestCurrent()) setMessages(previous => [...previous.filter(message => message.id !== assistantId), aiMsg]);
@@ -1614,91 +1556,15 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         } catch (imgErr) {
           if (generationController.signal.aborted) throw imgErr;
           pushThinkingStep('Image could not be generated', 'error', imgErr.message);
-          // fall through to LLM
         }
       }
 
-      if (videoGenRequest) {
-        pushThinkingStep('Generating video with AI 🎬', 'running', '0%');
-        try {
-          let videoProgress = 3;
-          const videoTask = backgroundTaskManager.runTracked('video', `Video generation: ${basePrompt.slice(0, 64)}`, async updateProgress => {
-            const heartbeat = setInterval(() => {
-              videoProgress = Math.min(91, videoProgress + 1);
-              updateProgress(videoProgress);
-              pushThinkingStep('Rendering video', 'running', `${videoProgress}%`);
-            }, 1_500);
-            try {
-              return await executeVideoAgent(basePrompt, {
-                currentUser,
-                signal: generationController.signal,
-                duration: requestedVideoDuration(basePrompt),
-                aspectRatio: requestedVideoAspectRatio(basePrompt),
-                onProgress: progress => {
-                  const phase = String(progress?.phase || '').toLowerCase();
-                  const phaseProgress = phase.includes('done') || phase.includes('ready') ? 100 : phase.includes('upload') ? 92 : phase.includes('render') ? 65 : phase.includes('generating') ? 35 : 6;
-                  videoProgress = Math.max(videoProgress, Number(progress?.percent) || phaseProgress);
-                  updateProgress(videoProgress);
-                  pushThinkingStep('Rendering video frames', 'running', `${videoProgress}%`);
-                }
-              });
-            } finally {
-              clearInterval(heartbeat);
-            }
-          });
-          const vidResult = await videoTask.promise;
-          const vidUrl = vidResult?.url || vidResult?.videoUrl;
-          if (!vidUrl) throw new Error('Video generation returned no playable MP4.');
-          let assetNotice = '';
-          if (currentUser?.uid) {
-            await firestoreService.saveAsset(currentUser.uid, {
-              type: 'video', url: vidUrl, prompt: basePrompt, provider: 'HTML Motion Renderer', model: 'Playwright + FFmpeg', fileType: 'video/mp4'
-            }).catch(error => console.warn('Generated video could not be added to the Library:', error.message));
-          }
-          if (driveAuth.currentUser) {
-            if (vidResult.driveFile) {
-              assetNotice = `\n\nSaved to your Zulora Library and Drive as ${vidResult.driveFile.name || 'a generated video'}.`;
-            } else {
-              try {
-                const driveFile = await uploadGeneratedAssetToDrive({ type: 'video', url: vidUrl, fileType: 'video/mp4', fileName: `zulora-video-${Date.now()}.mp4`, folderPath: 'Generated Media' }, { signal: generationController.signal });
-                assetNotice = `\n\nSaved to your Zulora Library and Drive as ${driveFile.name || 'a generated video'}.`;
-              } catch (error) {
-                assetNotice = `\n\nAdded to your Zulora Library. Drive sync failed: ${error.message}`;
-              }
-            }
-          } else if (currentUser?.uid) assetNotice = '\n\nAdded to your Zulora Library.';
-          const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-          setQueryTime(elapsed);
-          pushThinkingStep('Video ready', 'done', '100%');
-          const aiMsg = {
-            id: assistantId, role: 'assistant',
-            content: `Here's your AI-generated video! 🎬\n\n*Zulora Video Engine*`,
-            timestamp: Date.now(), model: 'Zulora Video Engine',
-            provider: 'Zulora AI',
-            generatedVideoUrl: vidUrl,
-            generatedVideoDownloadUrl: vidResult.downloadUrl || vidUrl,
-            videoStoryboard: vidResult.storyboard,
-            queryTime: elapsed,
-            thinkingSteps: shouldShowThinkingBox ? [...thinkingSteps] : undefined
-          };
-          aiMsg.content = `Here's your HTML-rendered AI video!\n\n[Download MP4](${vidUrl})${assetNotice}\n\n*Rendered with Playwright and FFmpeg.*`;
-          const finalMessages = [...newMessages.filter(message => message.id !== assistantId), aiMsg];
-          logMessage(aiMsg);
-          if (isRequestCurrent()) setMessages(previous => [...previous.filter(message => message.id !== assistantId), aiMsg]);
-          await recordUsage('video', false, 0);
-          if (currentUser?.uid) {
-            await firestoreService.saveChatSession(currentUser.uid, sessionId, { id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), model: modelPreference, modelPreference, pending: false, generationState: 'complete' }).catch(console.warn);
-          }
-          if (isRequestCurrent()) onUpdateSession?.({ id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), model: modelPreference, modelPreference, pending: false, generationState: 'complete' });
-          return;
-        } catch (vidErr) {
-          if (generationController.signal.aborted) throw vidErr;
-          pushThinkingStep('Video could not be generated', 'error', vidErr.message);
-        }
+      if (searchIntent.shouldSearch) {
+        pushThinkingStep(
+          searchIntent.urls?.length ? 'Reading source pages...' : 'Searching live web via Tavily & Serper...',
+          'running'
+        );
       }
-
-      pushThinkingStep(enableWebSearch ? 'Searching live web via Tavily & Serper...' : 'Analyzing request...');
-      const directResult = null; // All legacy connector direct tasks purged
       let updateCodeTaskProgress = () => {};
       const generateModelResponse = () => apiRouter.generateChat(
         fullPrompt,
@@ -1776,19 +1642,11 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         }
       );
 
-      const result = directTask ? directResult : codeGenerationRequest
-        ? await backgroundTaskManager.runTracked('code', `Code generation: ${basePrompt.slice(0, 64)}`, updateProgress => {
+      const result = (codeGenerationRequest || isVideoGenIntent(basePrompt))
+        ? await backgroundTaskManager.runTracked('code', `Generating interactive build: ${basePrompt.slice(0, 64)}`, updateProgress => {
           updateCodeTaskProgress = updateProgress;
           updateCodeTaskProgress(2);
           return generateModelResponse();
-        }).promise
-        : trackEmailAction && modelToolProvider
-        ? await backgroundTaskManager.runTracked('email', `Gmail action: ${basePrompt.slice(0, 64)}`, async updateProgress => {
-          updateProgress(5);
-          const response = await generateModelResponse();
-          const emailAction = response?.connectorData?.find(item => /^(send_email|send_gmail|send_rich_email|reply_and_draft)$/.test(item?.name || ''));
-          updateProgress(100);
-          return response;
         }).promise
         : await generateModelResponse();
       await drainTypewriter();
@@ -1798,46 +1656,21 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       pushThinkingStep('Response generated successfully', 'done');
       thinkingSteps = thinkingSteps.map(step => step.status === 'running' ? { ...step, status: 'done' } : step);
       let rawResponseText = result.text || streamedText || 'I encountered an issue generating a response. Please try again.';
-
-      const sentEmail = (result.connectorData || []).find(item =>
-        item?.executionVerified === true
-        && /^(?:gmail_send_email|send_email|send_gmail|send_rich_email)$/.test(item.name || '')
-        && item.result?.verified === true
-        && item.result?.id && item.result?.threadId
-      );
-      const emailDispatch = result.emailDispatch || (sentEmail ? {
-        success: true,
-        to: sentEmail.result.to || sentEmail.result.recipient || '',
-        subject: sentEmail.result.subject || '',
-        messageId: sentEmail.result.id,
-        threadId: sentEmail.result.threadId
-      } : null);
-      const responseText = emailDispatch?.success
-        ? `Email dispatched successfully to ${emailDispatch.to}.`
-        : attachWebCitations(rawResponseText, result.sources || []);
+      const responseText = attachWebCitations(rawResponseText, result.sources || []);
 
       const aiMsg = {
         id: assistantId,
         role: 'assistant',
         content: responseText,
         timestamp: Date.now(),
-        model: directTask
-          ? String(result.connectorProvider || '').toLowerCase().includes('computer') ? 'Zulora Computer Agent'
-            : result.connectorProvider ? 'Zulora Connectors' : 'Zulora Drive'
-          : result.model || streamedProvider?.model || modelPreference,
-        provider: directTask ? 'Zulora AI' : result.provider || streamedProvider?.provider || 'Zulora AI',
+        model: result.model || streamedProvider?.model || modelPreference,
+        provider: result.provider || streamedProvider?.provider || 'Zulora AI',
         effortLevel: effortLevel || 'medium',
         sources: result.sources || [],
-        webSearched: Boolean(enableWebSearch),
+        images: result.images || [],
+        webSearched: Boolean(enableWebSearch || (result.sources && result.sources.length)),
         thinkingSteps: shouldShowThinkingBox ? [...thinkingSteps] : undefined,
-        needsReconnect: Boolean(result.needsReconnect || directTask?.needsReconnect),
-        connectorProvider: result.connectorProvider || directTask?.provider || '',
-        queryTime: elapsed,
-        // MODULE 2: Dynamic connector badge from real API execution
-        connectorBadge: result.connectorBadge || ((result.needsReconnect || directTask?.needsReconnect) ? 'Connector not signed in' : ''),
-        connectorData: result.connectorData || [],
-        emailDispatch: emailDispatch?.success ? emailDispatch : undefined,
-        connectorSuccess: Boolean(directTask?.executed || (result.connectorData || []).some(item => item?.executionVerified === true && item.result?.verified === true)),
+        queryTime: elapsed
       };
       logMessage(aiMsg);
 
@@ -1897,9 +1730,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       }
 
       const estimatedTokens = Math.max(512, Math.ceil((fullPrompt.length + String(result.text || '').length) / 4));
-      const processedTokens = directTask
-        ? 0
-        : Number(result.tokenUsage?.totalTokens || result.usage?.processedTokens) || estimatedTokens;
+      const processedTokens = Number(result.tokenUsage?.totalTokens || result.usage?.processedTokens) || estimatedTokens;
       await recordUsage('chat', Boolean(result.usage?.tracked), processedTokens);
       if (guestMode && !currentUser?.uid) {
         const status = guestGate.consume();
@@ -2016,7 +1847,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       }
       sendingRef.current = false;
     }
-  }, [inputPrompt, loading, messages, modelPreference, enableWebSearch, attachments, currentUser, activeSession, buildContextMessages, getAttachmentDataUrl, isPro, recordUsage, setIsUsageModalOpen, setIsPricingModalOpen, onUpdateSession, connectorContext]);
+  }, [inputPrompt, loading, messages, modelPreference, enableWebSearch, attachments, currentUser, activeSession, buildContextMessages, getAttachmentDataUrl, isPro, recordUsage, setIsUsageModalOpen, setIsPricingModalOpen, onUpdateSession]);
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -2029,7 +1860,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
     <div className="flex-1 min-h-0 min-w-0 flex flex-col h-full overflow-hidden relative">
 
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200/60 bg-white/55 px-3 py-2 dark:border-slate-800/70 dark:bg-slate-950/25 sm:px-5">
-        <div className="min-w-0"><p className="truncate text-xs font-bold text-slate-800 dark:text-slate-200">Zulora AI Chat</p><p className="hidden text-[10px] text-slate-400 sm:block">{guestMode ? `${guestUsage.remaining} free demo questions remaining` : 'Native connectors and media tools are ready in this workspace'}</p></div>
+        <div className="min-w-0"><p className="truncate text-xs font-bold text-slate-800 dark:text-slate-200">Zulora AI Chat</p><p className="hidden text-[10px] text-slate-400 sm:block">{guestMode ? `${guestUsage.remaining} free demo questions remaining` : 'Live web research, 3D/code synthesis & media studio ready'}</p></div>
       </header>
 
       {/* Messages Area */}
@@ -2062,10 +1893,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
                       isSpeaking={isSpeakingIndex}
                       copiedIndex={copiedIndex}
                       attachmentPreviews={messageMedia.get(msg.id) || []}
-                      onReconnect={() => {
-                        setConnectorReauthProvider(msg.connectorProvider || 'Google service');
-                        setShowConnectorsModal(true);
-                      }}
                     />
                     {isLastCompletedAssistant && !loading && (
                       <div className="w-full pl-0 sm:pl-11 pr-0 sm:pr-2 mt-1">
@@ -2135,7 +1962,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           onToggleMoreTools={() => setShowMoreTools(value => !value)}
           enableWebSearch={enableWebSearch}
           onToggleWebSearch={() => setEnableWebSearch(value => !value)}
-          onOpenConnectors={() => setShowConnectorsModal(true)}
         />
 
         {/* ChatGPT-style bottom non-intrusive Ad Banner */}

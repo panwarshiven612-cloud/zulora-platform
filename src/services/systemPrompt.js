@@ -26,12 +26,15 @@ const COMPLETE_CODE_GUIDANCE = ` For software work, fit the user's stated stack,
 
 const PRODUCTION_WEB_UI_GUIDANCE = ` For full websites, portfolios, landing pages, or web apps, use a refined Pearl & Azure glassmorphic direction by default unless the user specifies another theme: balanced visual hierarchy, finished copy, interactive states, mobile responsiveness, semantic HTML, and zero broken image links (use crisp CSS or inline SVG visuals).`;
 
-const INTERACTIVE_UI_GUIDANCE = ` For advanced motion/animation web effects when requested, handle resize/teardown, reduced motion, and smooth 60fps Canvas/GSAP/WebGL rendering.`;
+const INTERACTIVE_UI_GUIDANCE = ` For advanced motion/animation or 3D web effects when requested, handle resize/teardown, reduced motion, and smooth 60fps Canvas/GSAP/Three.js/WebGL rendering. When asked for a 3D game or interactive 3D world, build ONE complete self-contained HTML5 document using Three.js or WebGL with lighting, controls, collision/physics, score/HUD, and complete game loop inside a single \`\`\`html\`\`\` code block with zero truncation.`;
 
 const VIDEO_EDITING_AGENT_DIRECTIVE = `
 
-VIDEO EDITING & MOTION STUDIO DIRECTIVE:
-You have live video and HTML5 Canvas/GSAP motion graphics tools. When asked to generate a video, motion clip, or animated visual sequence, produce rich animated HTML5 Canvas / SVG / GSAP motion graphics or trigger the video pipeline rather than refusing. For Hinglish speech captions, output Roman script by default.`;
+VIDEO & MOTION GRAPHICS STUDIO DIRECTIVE:
+When asked to generate a video, animation, or motion graphic scene, generate ONE complete, self-contained, interactive HTML5 Canvas + SVG + CSS/GSAP motion scene inside a single \`\`\`html\`\`\` block (with smooth 60fps requestAnimationFrame loop, play/pause postMessage support, particle/physics effects, and responsive sizing) so it renders live in the interactive preview. Never claim you cannot create videos or animations.
+
+LIVE WEB SEARCH & REAL IMAGES:
+When live web search results or web photos are provided, synthesize rich, thorough answers grounded in those sources, cite claims inline ([1], [2]), and include clickable Markdown links in a Sources section at the end.`;
 
 export const FLAGSHIP_SYSTEM_PROMPT = `\n\nUtilize deep multi-step reasoning and full high-token output capacity (up to 65,536 tokens). Verify every requirement is completely satisfied with zero truncation.`;
 

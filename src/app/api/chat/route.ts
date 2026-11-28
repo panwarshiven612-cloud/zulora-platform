@@ -19,6 +19,7 @@ import { buildInjectedConnectorContext, ConnectorContextPayload } from '../../..
 import { isResearchQuery, formatResearchPrompt, getResearchTokenBudget, RESEARCH_TOKEN_BUDGET } from '../../../lib/ai/researchFormatter';
 import { shouldAutoWebSearch, webSearch } from '../../../services/webSearch';
 import { smartBrowse, formatBrowseContext } from '../../../lib/search/webBrowser';
+import { classifySearchIntent } from '../../../lib/search/searchClassifier';
 import { toGeminiInlineData } from '../../../services/aiModels';
 
 // Dynamic effort-level token budget resolver scaling up to 65,536 tokens
@@ -124,10 +125,12 @@ async function streamFromGemini(
     ? 'gemini-3.5-flash-lite'
     : 'gemini-3.8-flash';
   const candidateModels = options.strictModel
-    ? [normalizedTargetModel, ...(normalizedTargetModel === 'gemini-3.8-flash' ? ['gemini-3.5-flash-lite'] : ['gemini-3.8-flash'])]
+    ? (normalizedTargetModel === 'gemini-3.8-flash'
+        ? ['gemini-3.8-flash', 'gemini-3.6-flash']
+        : [normalizedTargetModel])
     : normalizedTargetModel === 'gemini-3.5-flash-lite'
       ? ['gemini-3.5-flash-lite', 'gemini-3.8-flash']
-      : ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+      : ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
   const rotatedKeys = getRotatedKeys('gemini', GEMINI_KEYS, new Set(), true);
   const timeoutMs = options.timeoutMs || (normalizedTargetModel === 'gemini-3.8-flash' || inlineParts.length > 0 ? HIGH_EFFORT_TIMEOUT_MS : LATENCY_TIMEOUT_MS);
 
@@ -219,11 +222,13 @@ async function streamFromOpenAiCompatible(
   encoder: TextEncoder,
   stats: StreamStats,
   systemInstruction?: string,
-  maxTokens: number = 16384
+  maxTokens: number = 16384,
+  extraHeaders: Record<string, string> = {}
 ): Promise<boolean> {
   if (stats.signal?.aborted || !key) return false;
   const startedAt = Date.now();
-  const fetchSignal = linkedFetchSignal(stats.signal, LATENCY_TIMEOUT_MS);
+  const cappedMaxTokens = Math.min(Math.max(2048, maxTokens), model.includes('8b') ? 8192 : 32768);
+  const fetchSignal = linkedFetchSignal(stats.signal, HIGH_EFFORT_TIMEOUT_MS);
 
   try {
     const effectiveMessages = stats.responseText 
@@ -239,14 +244,15 @@ async function streamFromOpenAiCompatible(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${key}`
+        Authorization: `Bearer ${key}`,
+        ...extraHeaders
       },
       body: JSON.stringify({
         model,
         messages: formattedMessages,
         stream: true,
         temperature: 0.7,
-        max_tokens: maxTokens
+        max_tokens: cappedMaxTokens
       }),
       signal: fetchSignal.signal
     });
@@ -369,7 +375,7 @@ export async function POST(req: Request) {
   }
 
   if (injectedConnectorText) {
-    effectiveSystemPrompt += `\n\nACTIVE CONNECTORS CONTEXT:\n${injectedConnectorText}`;
+    effectiveSystemPrompt += `\n\nWEB CONTEXT:\n${injectedConnectorText}`;
   }
   if (body.context) {
     effectiveSystemPrompt += `\n\nADDITIONAL REQUEST CONTEXT:\n${body.context}`;
@@ -381,36 +387,48 @@ export async function POST(req: Request) {
   const hasAttachments = Boolean(body.driveContext) || bodyAttachments.length > 0;
   const effortLevel = String(body.effortLevel || 'medium').toLowerCase();
   const resolved = resolveModelRoute(requestedModel, lastUserPrompt, hasAttachments, effortLevel);
-  const { provider, model, isAuto, strictModel, maxTokens, taskType, timeoutMs } = resolved;
+  const { provider, model: initialModel, isAuto, strictModel, maxTokens, taskType, timeoutMs } = resolved;
+  let model = initialModel;
   const effortBudget = resolveEffortTokenBudget(effortLevel, taskType === 'coding' || Boolean(body.coding));
   const wantsStream = body.stream !== false;
 
-  // Live web search auto-grounding when requested or needing up-to-date facts
-  const wantsWebSearch = Boolean((body as any).enableWebSearch) || (!hasAttachments && taskType !== 'coding' && shouldAutoWebSearch(lastUserPrompt));
+  // Smart Automatic Web Search & Image Discovery (no search on greetings/simple math)
+  const searchIntent = classifySearchIntent(lastUserPrompt, {
+    enableWebSearch: Boolean((body as any).enableWebSearch),
+    hasAttachments,
+    isCoding: taskType === 'coding' || taskType === 'video'
+  });
+  const wantsWebSearch = searchIntent.shouldSearch;
+  if (isAuto && wantsWebSearch && model === 'gemini-3.5-flash-lite') {
+    model = 'gemini-3.8-flash';
+  }
   let searchSources: any[] = Array.isArray((body as any).searchResults) ? (body as any).searchResults : [];
-  if (wantsWebSearch && !searchSources.length && lastUserPrompt) {
+  let searchImages: any[] = Array.isArray((body as any).searchImages) ? (body as any).searchImages : [];
+  if (wantsWebSearch && !searchSources.length && (searchIntent.query || lastUserPrompt)) {
     try {
-      // Primary: Tavily + Serper live web search
-      const browseOut = await smartBrowse(lastUserPrompt, {
+      const browseOut = await smartBrowse(searchIntent.query || lastUserPrompt, {
         includeAnswer: true,
         includeImages: true,
+        wantsImages: searchIntent.wantsImages,
+        urls: searchIntent.urls,
         maxResults: 6,
-        searchDepth: 'basic',
+        searchDepth: 'advanced',
       });
-      const browseContext = formatBrowseContext(browseOut, 6000);
+      const browseContext = formatBrowseContext(browseOut, 5000);
       if (browseContext) effectiveSystemPrompt += `\n\n${browseContext}`;
-      searchSources = browseOut.results.map(r => ({
+      searchSources = (browseOut.results || []).map(r => ({
         title: r.title,
         url: r.url,
         domain: r.domain,
         snippet: r.snippet,
       }));
+      searchImages = browseOut.images || [];
     } catch {
-      // Fallback: legacy DDG-based search
       try {
-        const searchOut = await webSearch(lastUserPrompt, { fetchSnippets: true });
+        const searchOut = await webSearch(searchIntent.query || lastUserPrompt);
         if (searchOut?.context) effectiveSystemPrompt += `\n\n${searchOut.context}`;
         searchSources = searchOut?.results || [];
+        searchImages = searchOut?.images || [];
       } catch {}
     }
   }
@@ -438,7 +456,13 @@ export async function POST(req: Request) {
         if (res.ok) {
           const data = await res.json();
           const text = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
-          return new Response(JSON.stringify({ text, model, provider: 'Google Gemini' }), {
+          return new Response(JSON.stringify({
+            text,
+            model,
+            provider: 'Google Gemini',
+            ...(searchSources.length ? { sources: searchSources } : {}),
+            ...(searchImages.length ? { images: searchImages } : {})
+          }), {
             headers: { 'Content-Type': 'application/json' }
           });
         }
@@ -502,23 +526,26 @@ export async function POST(req: Request) {
           strictModel,
           attachments: bodyAttachments,
           timeoutMs,
-          enableWebSearch: wantsWebSearch && !hasAttachments && taskType !== 'coding'
+          enableWebSearch: wantsWebSearch && !searchSources.length && !hasAttachments && taskType !== 'coding'
         });
       } else if (provider === 'groq') {
         for (const groqKey of getRotatedKeys('groq', GROQ_KEYS)) {
           if (streamed) break;
-          activeModel = 'llama-3.3-70b-versatile';
-          streamed = await streamFromOpenAiCompatible('https://api.groq.com/openai/v1/chat/completions', groqKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget);
-          if (!streamed) {
-            activeModel = 'llama-3.1-8b-instant';
+          for (const gModel of ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.1-8b-instant']) {
+            if (streamed) break;
+            activeModel = gModel;
             streamed = await streamFromOpenAiCompatible('https://api.groq.com/openai/v1/chat/completions', groqKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget);
           }
         }
       } else if (provider === 'openrouter') {
+        const orHeaders = { 'HTTP-Referer': 'https://zulora.in', 'X-Title': 'Zulora AI' };
         for (const orKey of getRotatedKeys('openrouter', OPENROUTER_KEYS)) {
           if (streamed) break;
-          activeModel = 'meta-llama/llama-3.3-70b-instruct';
-          streamed = await streamFromOpenAiCompatible('https://openrouter.ai/api/v1/chat/completions', orKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget);
+          for (const orModel of ['meta-llama/llama-3.3-70b-instruct:free', 'meta-llama/llama-4-maverick:free', 'google/gemini-2.0-flash-exp:free', 'meta-llama/llama-3.3-70b-instruct']) {
+            if (streamed) break;
+            activeModel = orModel;
+            streamed = await streamFromOpenAiCompatible('https://openrouter.ai/api/v1/chat/completions', orKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget, orHeaders);
+          }
         }
       }
 
@@ -536,7 +563,7 @@ export async function POST(req: Request) {
         // Waterfall routing maintaining token continuity
         if (!isAuto) {
           if (provider === 'gemini') {
-            activeProvider = 'groq';
+            activeProvider = 'groq (Fallback)';
             activeModel = 'llama-3.3-70b-versatile';
             emit('provider', { provider: 'Groq LPU (Fallback)', model: activeModel });
             for (const groqKey of getRotatedKeys('groq', GROQ_KEYS)) {
@@ -544,20 +571,19 @@ export async function POST(req: Request) {
               streamed = await streamFromOpenAiCompatible('https://api.groq.com/openai/v1/chat/completions', groqKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget);
             }
           } else if (provider === 'groq') {
-            activeProvider = 'gemini';
-            activeModel = 'gemini-3.5-flash-lite';
-            emit('provider', { provider: 'Gemini 3.5 Flash Lite (Fallback)', model: activeModel });
+            activeProvider = 'Google Gemini (Fallback)';
+            activeModel = 'gemini-3.8-flash';
+            emit('provider', { provider: 'Google Gemini 3.8 Flash (Fallback)', model: activeModel });
             streamed = await streamFromGemini(messages, activeModel, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget);
           } else if (provider === 'openrouter') {
-            activeProvider = 'gemini';
+            activeProvider = 'Google Gemini (Fallback)';
             activeModel = 'gemini-3.8-flash';
-            emit('provider', { provider: 'Google Gemini (Fallback)', model: activeModel });
+            emit('provider', { provider: 'Google Gemini 3.8 Flash (Fallback)', model: activeModel });
             streamed = await streamFromGemini(messages, activeModel, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget);
           }
         } else {
           // Auto Mode Waterfall
           if (taskType === 'simple') {
-            // Step 1: Groq LPU (Ultra-fast hardware sub-500ms)
             activeProvider = 'groq';
             activeModel = 'llama-3.3-70b-versatile';
             emit('provider', { provider: 'Groq LPU', model: activeModel });
@@ -566,27 +592,14 @@ export async function POST(req: Request) {
               streamed = await streamFromOpenAiCompatible('https://api.groq.com/openai/v1/chat/completions', groqKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, 16384);
             }
 
-            // Step 2: Gemini 3.5 Flash Lite
             if (!streamed) {
               activeProvider = 'gemini';
               activeModel = 'gemini-3.5-flash-lite';
               emit('provider', { provider: 'Gemini 3.5 Flash Lite', model: activeModel });
               streamed = await streamFromGemini(messages, activeModel, controller, encoder, stats, effectiveSystemPrompt, 16384);
             }
-
-            // Step 3: OpenRouter
-            if (!streamed) {
-              activeProvider = 'openrouter';
-              activeModel = 'meta-llama/llama-3.3-70b-instruct';
-              emit('provider', { provider: 'OpenRouter', model: activeModel });
-              for (const orKey of getRotatedKeys('openrouter', OPENROUTER_KEYS)) {
-                if (streamed) break;
-                streamed = await streamFromOpenAiCompatible('https://openrouter.ai/api/v1/chat/completions', orKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, 16384);
-              }
-            }
           }
 
-          // Coding, Deep Research, Complex Video/UI Graphics: Gemini 3.8 Flash (65,536 tokens)
           if (!streamed) {
             activeProvider = 'gemini';
             activeModel = 'gemini-3.8-flash';
@@ -594,7 +607,6 @@ export async function POST(req: Request) {
             streamed = await streamFromGemini(messages, activeModel, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget);
           }
 
-          // Fallback to Groq / OpenRouter with token continuity
           if (!streamed) {
             activeProvider = 'groq';
             activeModel = 'llama-3.3-70b-versatile';
@@ -607,11 +619,15 @@ export async function POST(req: Request) {
 
           if (!streamed) {
             activeProvider = 'openrouter';
-            activeModel = 'meta-llama/llama-3.3-70b-instruct';
-            emit('provider', { provider: 'OpenRouter', model: activeModel });
+            const orHeaders = { 'HTTP-Referer': 'https://zulora.in', 'X-Title': 'Zulora AI' };
             for (const orKey of getRotatedKeys('openrouter', OPENROUTER_KEYS)) {
               if (streamed) break;
-              streamed = await streamFromOpenAiCompatible('https://openrouter.ai/api/v1/chat/completions', orKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget);
+              for (const orModel of ['meta-llama/llama-3.3-70b-instruct:free', 'meta-llama/llama-4-maverick:free']) {
+                if (streamed) break;
+                activeModel = orModel;
+                emit('provider', { provider: 'OpenRouter', model: activeModel });
+                streamed = await streamFromOpenAiCompatible('https://openrouter.ai/api/v1/chat/completions', orKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget, orHeaders);
+              }
             }
           }
         }
@@ -636,6 +652,8 @@ export async function POST(req: Request) {
         text: stats.responseText || '',
         model: activeModel,
         provider: activeProvider,
+        ...(searchSources.length ? { sources: searchSources } : {}),
+        ...(searchImages.length ? { images: searchImages } : {}),
         tokenCount: stats.tokenCount,
         estimated: true
       });

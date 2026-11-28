@@ -8,6 +8,8 @@ import { WEBSITE_BUILD_SYSTEM_PROMPT } from '../../src/services/websiteBuildProm
 import { buildImagePrompt } from '../../src/services/imageGen.js';
 import { refineVideoPrompt } from '../../src/services/videoPrompt.js';
 import { shouldAutoWebSearch, webSearch } from '../../src/services/webSearch.js';
+import { smartBrowse, formatBrowseContext } from '../../src/lib/search/webBrowserCore.js';
+import { classifySearchIntent } from '../../src/lib/search/searchClassifier.js';
 
 export const maxDuration = 300;
 export const config = { maxDuration };
@@ -618,27 +620,7 @@ function plainMessages(messages, systemPrompt, highBudget = false) {
   ];
 }
 
-const WORKSPACE_PROVIDER_LABELS = Object.freeze({
-  calendar: 'Google Calendar',
-  gmail: 'Gmail',
-  sheets: 'Google Sheets',
-  drive: 'Google Drive',
-  forms: 'Google Forms'
-});
-
-function activeWorkspaceSystemContext(value) {
-  const providers = [...new Set(Array.isArray(value) ? value.filter(provider => Object.hasOwn(WORKSPACE_PROVIDER_LABELS, provider)) : [])];
-  if (!providers.length) return '';
-  const labels = providers.map(provider => WORKSPACE_PROVIDER_LABELS[provider]);
-  const capabilities = providers.flatMap(provider => ({
-    calendar: ['list past and upcoming meetings', 'create events with default reminders'],
-    gmail: ['read and analyze inbox messages', 'search messages', 'send HTML-formatted email'],
-    sheets: ['read and update spreadsheet data', 'create spreadsheets'],
-    drive: ['create folders', 'find and manage files'],
-    forms: ['read forms and responses', 'create forms']
-  })[provider]);
-  return `ACTIVE WORKSPACE CONNECTORS: ${labels.join(', ')} are CONNECTED AND AUTHORIZED in this signed-in session. The connector executor binds live function tools for these active services. Available operations include: ${[...new Set(capabilities)].join('; ')}. Use tool results as the source of truth and never claim an action succeeded without a successful result. Do not claim a listed connector is inactive or disconnected.`;
-}
+const activeWorkspaceSystemContext = () => '';
 
 async function readProviderEventStream(
   response,
@@ -715,63 +697,91 @@ async function readProviderEventStream(
 
 async function tryOpenAiProvider(provider, messages, options = {}) {
   const configs = {
-    groq: { url: 'https://api.groq.com/openai/v1/chat/completions', model: options.model || 'llama-3.3-70b-versatile', label: 'Groq LPU' },
-    openrouter: { url: 'https://openrouter.ai/api/v1/chat/completions', model: 'meta-llama/llama-3.3-70b-instruct', label: 'OpenRouter' }
+    groq: {
+      url: 'https://api.groq.com/openai/v1/chat/completions',
+      models: [...new Set([options.model || 'llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.1-8b-instant'])],
+      label: 'Groq LPU',
+      extraHeaders: {}
+    },
+    openrouter: {
+      url: 'https://openrouter.ai/api/v1/chat/completions',
+      models: [
+        'meta-llama/llama-3.3-70b-instruct:free',
+        'meta-llama/llama-4-maverick:free',
+        'google/gemini-2.0-flash-exp:free',
+        'qwen/qwen-2.5-72b-instruct:free',
+        'meta-llama/llama-3.3-70b-instruct'
+      ],
+      label: 'OpenRouter',
+      extraHeaders: { 'HTTP-Referer': 'https://zulora.in', 'X-Title': 'Zulora AI' }
+    }
   };
   const config = configs[provider];
-  const keys = apiKeyPool.candidates(provider);
-  const firstTokenTimeoutMs = options.timeoutMs || (options.coding ? 14_000 : 7_000);
-  for (const { key, index } of keys) {
-    try {
-      const contentMessages = messages;
-      const headers = { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' };
-      const requestBody = {
-        model: config.model,
-        messages: contentMessages,
-        temperature: options.reasoning ? 0.6 : 0.7,
-        ...(options.stream ? { stream: true } : {}),
-        ...(options.reasoning && provider === 'groq'
-          ? { max_completion_tokens: options.maxTokens || 16_384, reasoning_effort: 'high', reasoning_format: 'hidden' }
-          : { max_tokens: options.maxTokens || (options.coding ? 32_768 : 8192) })
-      };
-      const response = await fetchProviderWithRetry(config.url, {
-        method: 'POST', headers, signal: options.signal,
-        body: JSON.stringify(requestBody)
-      }, options.stream ? firstTokenTimeoutMs : 20_000, 1);
-      if (response.ok) {
-        options.onProvider?.(config.label, config.model);
-        let tokenUsage;
-        let text;
-        if (options.stream) {
-          text = await readProviderEventStream(
-            response,
-            event => event.choices?.[0]?.delta?.content,
-            options.onToken,
-            options.streamState,
-            usage => { tokenUsage = normalizeTokenUsage(usage); },
-            undefined,
-            undefined,
-            { firstTokenTimeoutMs, chunkTimeoutMs: 30_000 }
-          );
+  if (!config) return null;
+  const keys = apiKeyPool.candidates(provider, { includeCooling: Boolean(options.includeCoolingKeys) });
+  const firstTokenTimeoutMs = options.timeoutMs || (options.coding ? 18_000 : 10_000);
+  const requestedTokens = Number(options.maxTokens) || (options.coding ? 32_768 : 16_384);
+
+  for (const modelName of config.models) {
+    const modelMaxTokens = modelName.includes('8b-instant') ? Math.min(requestedTokens, 8_192) : Math.min(requestedTokens, 32_768);
+    for (const { key, index } of keys) {
+      try {
+        const headers = { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', ...config.extraHeaders };
+        const requestBody = {
+          model: modelName,
+          messages,
+          temperature: options.reasoning ? 0.6 : 0.7,
+          ...(options.stream ? { stream: true } : {}),
+          ...(options.reasoning && provider === 'groq' && !modelName.includes('8b-instant')
+            ? { max_completion_tokens: Math.min(requestedTokens, 16_384), reasoning_effort: 'high', reasoning_format: 'hidden' }
+            : { max_tokens: modelMaxTokens })
+        };
+        const response = await fetchProviderWithRetry(config.url, {
+          method: 'POST', headers, signal: options.signal,
+          body: JSON.stringify(requestBody)
+        }, options.stream ? firstTokenTimeoutMs : 22_000, 1);
+        if (response.ok) {
+          options.onProvider?.(config.label, modelName);
+          let tokenUsage;
+          let text;
+          if (options.stream) {
+            text = await readProviderEventStream(
+              response,
+              event => event.choices?.[0]?.delta?.content,
+              options.onToken,
+              options.streamState,
+              usage => { tokenUsage = normalizeTokenUsage(usage); },
+              undefined,
+              undefined,
+              { firstTokenTimeoutMs, chunkTimeoutMs: 35_000 }
+            );
+          } else {
+            const data = await response.json();
+            text = data.choices?.[0]?.message?.content;
+            tokenUsage = normalizeTokenUsage(data.usage);
+          }
+          if (typeof text === 'string' && (text.trim() || (options.stream && options.streamState?.sent))) {
+            apiKeyPool.succeeded(provider, index);
+            return { text: text.trim(), tokenUsage, provider: config.label, model: modelName };
+          }
+        }
+        const errSnippet = await response.text().catch(() => '');
+        console.warn(`${config.label} (${modelName}) HTTP ${response.status}: ${errSnippet.slice(0, 140)}`);
+        if (response.status === 401 || response.status === 429 || response.status >= 500) {
+          apiKeyPool.failed(provider, index, parseRetryAfter(response));
         } else {
-          const data = await response.json();
-          text = data.choices?.[0]?.message?.content;
-          tokenUsage = normalizeTokenUsage(data.usage);
+          apiKeyPool.advance(provider, index);
         }
-        if (typeof text === 'string' && (text.trim() || (options.stream && options.streamState?.sent))) {
-          apiKeyPool.succeeded(provider, index);
-          return { text: text.trim(), tokenUsage, provider: config.label, model: config.model };
+        // If this model itself is unsupported/paid on this account (400/402/404), advance quickly to next model
+        if (response.status === 400 || response.status === 402 || response.status === 404) break;
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        console.warn(`${config.label} (${modelName}) error:`, error.message);
+        apiKeyPool.failed(provider, index);
+        if (options.stream && options.streamState?.sent) {
+          options.onReset?.();
+          options.streamState.sent = false;
         }
-      }
-      console.warn(`${config.label} text request failed with HTTP ${response.status}.`);
-      apiKeyPool.failed(provider, index, parseRetryAfter(response));
-    } catch (error) {
-      if (options.signal?.aborted) throw error;
-      console.warn(`${config.label} text request failed:`, error.message);
-      apiKeyPool.failed(provider, index);
-      if (options.stream && options.streamState?.sent) {
-        options.onReset?.();
-        options.streamState.sent = false;
       }
     }
   }
@@ -924,11 +934,14 @@ async function tryGemini(messages, options = {}) {
 
 async function tryGeminiWithModelFallback(messages, options = {}) {
   const preferredModel = options.model || GEMINI_FLASH_MODEL;
+  // When user strictly selected a high-capacity model (gemini-3.8-flash), NEVER silently downgrade to gemini-3.5-flash-lite
   const fallbackList = options.strictModel
-    ? [preferredModel, ...GEMINI_CHAT_MODEL_FALLBACKS]
+    ? (preferredModel === 'gemini-3.8-flash'
+        ? ['gemini-3.8-flash', 'gemini-3.6-flash']
+        : [preferredModel])
     : [...new Set([preferredModel, ...GEMINI_CHAT_MODEL_FALLBACKS])];
 
-  // Pass 1: Exhaust all keys (including cooling keys if needed) on the strictly preferred model first
+  // Pass 1: Exhaust all keys (including cooling keys if needed) on the preferred model first
   const primaryResult = await tryGemini(messages, {
     ...options,
     model: preferredModel,
@@ -936,14 +949,20 @@ async function tryGeminiWithModelFallback(messages, options = {}) {
   });
   if (primaryResult) return primaryResult;
 
-  // Pass 2: Genuine failure across all keys on preferredModel — try remaining Gemini models
+  // Pass 2: Try remaining allowed Gemini models cleanly and tag as fallback if downgraded
   for (const model of fallbackList.filter(m => m !== preferredModel)) {
     const result = await tryGemini(messages, {
       ...options,
       model,
       includeCoolingKeys: true
     });
-    if (result) return result;
+    if (result) {
+      return {
+        ...result,
+        provider: `${result.provider} (Fallback)`,
+        model
+      };
+    }
   }
   return null;
 }
@@ -1041,33 +1060,86 @@ async function generateChat(body, streamOptions = {}) {
   const attachments = attachmentParts(body.attachments);
   if (body.attachments?.length && !attachments.length) throw new Error('The attached image or PDF format is unsupported. Use PNG, JPEG, WebP, GIF, or PDF.');
   const vision = attachments.length > 0;
-  const wantsWebSearch = Boolean(body.enableWebSearch) || (!vision && !coding && !websiteBuild && shouldAutoWebSearch(latestUserPrompt));
+
+  // Smart Auto Web Search & Real-World Image Discovery (blocks casual greetings/math automatically)
+  const searchIntent = classifySearchIntent(latestUserPrompt, {
+    enableWebSearch: Boolean(body.enableWebSearch),
+    hasAttachments: vision,
+    isCoding: coding || websiteBuild
+  });
+  const wantsWebSearch = searchIntent.shouldSearch;
 
   let searchResults = Array.isArray(body.searchResults) ? body.searchResults : [];
-  if (wantsWebSearch && !searchResults.length && latestUserPrompt) {
-    try { searchResults = (await webSearch(latestUserPrompt, { signal: streamOptions.signal, fetchSnippets: true })).results || []; }
-    catch (error) { console.warn('[Chat] Research search failed:', error?.message || 'search unavailable'); }
+  let searchImages = Array.isArray(body.searchImages) ? body.searchImages : [];
+  let researchContext = '';
+
+  if (wantsWebSearch && !searchResults.length && (searchIntent.query || latestUserPrompt)) {
+    try {
+      const browseOut = await smartBrowse(searchIntent.query || latestUserPrompt, {
+        signal: streamOptions.signal,
+        urls: searchIntent.urls,
+        wantsImages: searchIntent.wantsImages,
+        includeImages: true,
+        searchDepth: 'advanced',
+        maxResults: 6
+      });
+      if (browseOut?.results?.length) {
+        searchResults = browseOut.results;
+      }
+      if (browseOut?.images?.length) {
+        searchImages = browseOut.images;
+      }
+      researchContext = formatBrowseContext(browseOut, 5000);
+    } catch (err) {
+      console.warn('[Chat] smartBrowse failed, trying webSearch fallback:', err?.message);
+    }
+
+    if (!searchResults.length) {
+      try {
+        const legacySearch = await webSearch(searchIntent.query || latestUserPrompt, {
+          signal: streamOptions.signal,
+          wantsImages: searchIntent.wantsImages,
+          urls: searchIntent.urls
+        });
+        searchResults = legacySearch?.results || [];
+        if (!searchImages.length && legacySearch?.images?.length) searchImages = legacySearch.images;
+        if (!researchContext && legacySearch?.context) researchContext = String(legacySearch.context).slice(0, 5000);
+      } catch (error) {
+        console.warn('[Chat] Research search failed:', error?.message || 'search unavailable');
+      }
+    }
   }
+
   searchResults = searchResults.filter(source => {
     try { return ['https:', 'http:'].includes(new URL(source?.url).protocol); }
     catch { return false; }
-  }).slice(0, 8).map(source => ({
-    title: String(source.title || source.url).slice(0, 180),
-    snippet: String(source.snippet || '').slice(0, 1_200),
+  }).slice(0, 7).map(source => ({
+    title: String(source.title || source.url).replace(/\s+/g, ' ').slice(0, 140),
+    domain: source.domain || (() => { try { return new URL(source.url).hostname.replace(/^www\./, ''); } catch { return ''; } })(),
+    snippet: String(source.snippet || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 480),
     url: String(source.url)
   }));
-  const researchContext = searchResults.length
-    ? `LIVE WEB SEARCH & RESEARCH SOURCES. Use these up-to-date results as primary evidence, cite claims inline as [1], [2], and append clickable source links at the end:\n${searchResults.map((source, index) => `[${index + 1}] ${source.title}\n${source.snippet}\nURL: ${source.url}`).join('\n\n')}`
-    : '';
+
+  searchImages = (Array.isArray(searchImages) ? searchImages : []).filter(img => {
+    try { return ['https:', 'http:'].includes(new URL(img?.url).protocol); }
+    catch { return false; }
+  }).slice(0, 6);
+
+  if (!researchContext && searchResults.length) {
+    researchContext = `LIVE WEB SEARCH SOURCES. Synthesize a thorough, well-structured answer grounded in these results, cite inline as [1], [2], and provide clickable Markdown source links:\n${searchResults.map((source, index) => `[${index + 1}] ${source.title} (${source.domain})\n${source.snippet}\nURL: ${source.url}`).join('\n\n')}`.slice(0, 5000);
+  }
+  if (researchContext) {
+    researchContext = `WEB GROUNDING INSTRUCTIONS: Use the retrieved live web evidence below to provide a detailed, accurate, structured answer. Cite claims inline ([1], [2]) and include clickable source links at the end.${searchImages.length ? ' Real web photographs are also displayed alongside your answer with domain attribution—reference them helpfully instead of saying you cannot show web photos.' : ''}\n\n${researchContext}`;
+  }
 
   const complex = ['pro', 'think', 'gemini-3.8-flash', 'high_reason', 'pro_314', 'pro_ultra'].includes(requestedPreference) ||
     ['high', 'extra', 'max'].includes(effortLevel) ||
-    /\b(?:complex|think deeply|reason(?:ing)?|analy[sz]e|analysis|architecture|derive|evaluate|proof|step by step|high reason|diagram|portfolio)\b/i.test(latestUserPrompt);
+    wantsWebSearch ||
+    /\b(?:complex|think deeply|reason(?:ing)?|analy[sz]e|analysis|architecture|derive|evaluate|proof|step by step|high reason|diagram|portfolio|3d|three\.?js|webgl|game|animation)\b/i.test(latestUserPrompt);
   const isHeavyTask = vision || coding || websiteBuild || researchMode || complex;
 
   const systemPrompt = [
     buildSystemPrompt(body.contextMemory, new Date(), body.aiBrain, body.userVault),
-    simpleQuery ? '' : activeWorkspaceSystemContext(body.activeConnectorProviders),
     flagship || isHeavyTask ? FLAGSHIP_SYSTEM_PROMPT : '',
     body.studioMode ? AI_STUDIO_SYSTEM_PROMPT : '',
     websiteBuild ? WEBSITE_BUILD_SYSTEM_PROMPT : '',
@@ -1076,20 +1148,18 @@ async function generateChat(body, streamOptions = {}) {
   ].filter(Boolean).join('\n\n');
   const messages = plainMessages(body.messages, systemPrompt, isHeavyTask);
 
-  const isSimpleQuery = simpleQuery || (!isHeavyTask && latestUserPrompt.length < 300);
   const strictModel = requestedPreference !== 'auto';
   const preference = requestedPreference === 'auto'
-    ? (isSimpleQuery && !wantsWebSearch ? 'gemini-3.5-flash-lite' : 'gemini-3.8-flash')
+    ? 'gemini-3.8-flash'
     : requestedPreference;
-  const useProModel = ['pro', 'think', 'gemini-3.8-flash', 'high_reason', 'pro_314', 'pro_ultra'].includes(preference);
   const isDirectGemini = String(preference).startsWith('gemini-');
   const geminiModel = isDirectGemini
     ? preference
     : requestedPreference === 'gemini' ? 'gemini-3.8-flash'
-      : flagship || useProModel || isHeavyTask ? GEMINI_PRO_MODEL_ID : 'gemini-3.8-flash';
+      : 'gemini-3.8-flash';
   const groqModel = 'llama-3.3-70b-versatile';
 
-  // Route strictly: never downgrade heavy tasks/vision/Gemini 3.8 to Flash Lite or Groq first
+  // Route strictly: honor user choice without silent downgrades to 3.5 Lite
   const order = vision
     ? ['gemini']
     : requestedPreference === 'auto'
@@ -1097,7 +1167,7 @@ async function generateChat(body, streamOptions = {}) {
       : chooseChatOrder(preference);
 
   const resolvedMaxTokens = body.guestDemo && !coding && !websiteBuild
-    ? 4_096
+    ? 8_192
     : Math.max(effortTokenBudget, isHeavyTask || geminiModel === 'gemini-3.8-flash' ? CODE_GENERATION_MAX_TOKENS : 32_768);
 
   const mergeSources = (baseSources = [], groundingSources = []) => {
@@ -1110,18 +1180,21 @@ async function generateChat(body, streamOptions = {}) {
     return merged.slice(0, 8);
   };
 
-  for (const provider of order) {
+  for (let providerIdx = 0; providerIdx < order.length; providerIdx += 1) {
+    const provider = order[providerIdx];
+    const isFallbackProvider = providerIdx > 0 && strictModel;
     try {
       const result = provider === 'gemini'
         ? await tryGeminiWithModelFallback(messages, {
             attachments: body.attachments,
-            enableWebSearch: wantsWebSearch && !vision && !coding && !websiteBuild,
+            // Avoid redundant Google Search tool call when Tavily/Serper already grounded the query
+            enableWebSearch: wantsWebSearch && !searchResults.length && !vision && !coding && !websiteBuild,
             model: geminiModel,
             strictModel,
             coding: coding || websiteBuild,
             flagship: flagship || isHeavyTask,
             preferBestKey: flagship || isHeavyTask,
-            timeoutMs: isHeavyTask || geminiModel === 'gemini-3.8-flash' ? 20_000 : 8_000,
+            timeoutMs: isHeavyTask || geminiModel === 'gemini-3.8-flash' ? 24_000 : 12_000,
             maxTokens: resolvedMaxTokens,
             ...streamOptions
           })
@@ -1129,15 +1202,24 @@ async function generateChat(body, streamOptions = {}) {
             attachments: body.attachments,
             vision,
             coding: coding || websiteBuild,
+            includeCoolingKeys: true,
             model: provider === 'groq' ? groqModel : undefined,
             reasoning: (preference === 'think' || effortLevel === 'high' || effortLevel === 'max') && provider === 'groq',
-            timeoutMs: isHeavyTask ? 15_000 : 7_000,
-            maxTokens: body.guestDemo && !coding ? 4_096 : Math.max(effortTokenBudget, coding || websiteBuild ? CODE_GENERATION_MAX_TOKENS : 32_768),
+            timeoutMs: isHeavyTask ? 20_000 : 12_000,
+            maxTokens: body.guestDemo && !coding ? 8_192 : Math.min(Math.max(effortTokenBudget, coding || websiteBuild ? 32_768 : 16_384), 32_768),
             ...streamOptions
           });
       if (result) {
         const finalSources = mergeSources(searchResults, result.sources);
-        return { ...result, ...(wantsWebSearch || finalSources.length ? { sources: finalSources } : {}) };
+        const providerLabel = isFallbackProvider && !String(result.provider || '').includes('Fallback')
+          ? `${result.provider} (Fallback)`
+          : result.provider;
+        return {
+          ...result,
+          provider: providerLabel,
+          ...(wantsWebSearch || finalSources.length ? { sources: finalSources } : {}),
+          ...(searchImages.length ? { images: searchImages } : {})
+        };
       }
     } catch (error) {
       if (streamOptions.signal?.aborted) throw error;
@@ -1154,14 +1236,20 @@ async function generateChat(body, streamOptions = {}) {
   try {
     const pollinationsResult = await tryPollinationsText(messages, streamOptions);
     if (pollinationsResult) {
-      return { ...pollinationsResult, ...(wantsWebSearch || searchResults.length ? { sources: searchResults } : {}) };
+      return {
+        ...pollinationsResult,
+        ...(wantsWebSearch || searchResults.length ? { sources: searchResults } : {}),
+        ...(searchImages.length ? { images: searchImages } : {})
+      };
     }
   } catch (error) {
     if (streamOptions.signal?.aborted) throw error;
     console.warn('[Pollinations safety net fallback failed]:', error?.message);
   }
 
-  const gracefulText = "I experienced a momentary load spike across model clusters, but I am ready. Please submit your question again for immediate routing.";
+  const gracefulText = searchResults.length
+    ? `Here is what live web search found for your query:\n\n${searchResults.map((s, i) => `**${i + 1}. [${s.title}](${s.url})**\n${s.snippet}`).join('\n\n')}`
+    : "I experienced a momentary load spike across model clusters, but I am ready. Please submit your question again for immediate routing.";
   if (streamOptions.stream && streamOptions.onToken) {
     streamOptions.onToken(gracefulText);
     if (streamOptions.streamState) streamOptions.streamState.sent = true;
@@ -1170,7 +1258,8 @@ async function generateChat(body, streamOptions = {}) {
     text: gracefulText,
     provider: 'Zulora Resilient Fallback',
     model: 'fallback-cluster',
-    ...(wantsWebSearch || searchResults.length ? { sources: searchResults } : {})
+    ...(wantsWebSearch || searchResults.length ? { sources: searchResults } : {}),
+    ...(searchImages.length ? { images: searchImages } : {})
   };
 }
 
@@ -1669,7 +1758,7 @@ function instantSmallTalkReply(body) {
     return 'Hi! How can I help you today?';
   }
   if (/^(?:who are you|what are you|introduce yourself)$/.test(normalized)) {
-    return "I'm Zulora AI, your assistant for research, writing, coding, Google Workspace, and media creation.";
+    return "I'm Zulora AI, your assistant for research, live web browsing, coding, 3D/motion creation, and media generation.";
   }
   if (/^(?:how are you|how's it going|how are things)$/.test(normalized)) {
     return "I'm here and ready to help. What would you like to work on?";

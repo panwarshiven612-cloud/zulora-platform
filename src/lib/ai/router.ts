@@ -39,8 +39,8 @@ export interface KeyHealthState {
 }
 
 // Fast-query latency threshold vs heavy reasoning/vision/coding threshold
-export const LATENCY_TIMEOUT_MS = 6_000;
-export const HIGH_EFFORT_TIMEOUT_MS = 20_000;
+export const LATENCY_TIMEOUT_MS = 10_000;
+export const HIGH_EFFORT_TIMEOUT_MS = 28_000;
 export const KEY_COOLDOWN_MS = 60_000;
 export const CODE_GENERATION_MAX_TOKENS = 65_536;
 
@@ -175,7 +175,7 @@ export function buildContinuationContext(
   ];
 }
 
-export const CODING_REGEX = /\b(?:code|coding|function|class|component|refactor|debug|typescript|javascript|python|rust|golang|c\+\+|html|css|sql|regex|algorithm|api\s*route|backend|frontend|react|vue|svelte|nextjs|vite|portfolio|landing\s+page|build\s+(?:a\s+|an\s+|me\s+)?(?:[\w-]+\s+){0,3}(?:website|web\s*app|site|dashboard|application|saas|portfolio|landing\s*page|full[- ]stack))\b/i;
+export const CODING_REGEX = /\b(?:code|coding|function|class|component|refactor|debug|typescript|javascript|python|rust|golang|c\+\+|html|css|sql|regex|algorithm|api\s*route|backend|frontend|react|vue|svelte|nextjs|vite|portfolio|landing\s+page|3d\s*(?:game|scene|world|animation|model|engine|physics)|three\.?js|webgl|shader|physics\s*(?:engine|game|simulation)|game\s*(?:loop|engine|mechanics|dev)|build\s+(?:a\s+|an\s+|me\s+)?(?:[\w-]+\s+){0,4}(?:website|web\s*app|site|dashboard|application|saas|portfolio|landing\s*page|full[- ]stack|game|3d\s*\w+|simulation))\b/i;
 export const VIDEO_REGEX = /\b(?:video|animation|motion|motion\s*graphics?|render|timeline|storyboard|gsap|canvas|keyframe|1080x1920|9:16|mp4|ffmpeg|ui\/ux\s*animation|lottie|threejs|webgl|shader|kinetic)\b/i;
 export const RESEARCH_REGEX = /\b(?:research|deep\s*dive|in-depth|cite|citation|paper|sources|benchmark|analysis|audit|compare|investigate|thorough|market\s*analysis|competitive\s*analysis|landscape|evaluation|comprehensive|detailed\s*report|literature\s*review|whitepaper|latest|current|news)\b/i;
 
@@ -262,8 +262,8 @@ export function resolveModelRoute(
   // 2. Smart Auto Waterfall
   const taskType = classifyTaskType(prompt, hasAttachments);
 
-  // Vision, Coding, Full-Scale Web Apps, Motion Graphics, Research, or High Effort -> Gemini 3.8 Flash (65k tokens)
-  if (taskType === 'vision' || taskType === 'coding' || taskType === 'video' || taskType === 'research' || highEffort) {
+  // Vision, Coding, 3D/Games, Motion/Video, Research, General complex, or High Effort -> Gemini 3.8 Flash (65k tokens)
+  if (taskType === 'vision' || taskType === 'coding' || taskType === 'video' || taskType === 'research' || taskType === 'general' || highEffort) {
     return {
       provider: 'gemini',
       model: 'gemini-3.8-flash',
@@ -275,7 +275,7 @@ export function resolveModelRoute(
     };
   }
 
-  // Common / Simple tasks -> Fast Gemini 3.5 Flash Lite
+  // Pure casual / short simple queries -> Fast Gemini 3.5 Flash Lite
   return {
     provider: 'gemini',
     model: 'gemini-3.5-flash-lite',

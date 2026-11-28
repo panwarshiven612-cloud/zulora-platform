@@ -12,7 +12,7 @@
  *
  * Founded & Created by Shiven Panwar — Zulora AI
  */
-import { requestConnectorModel, requestGeneration, requestGenerationStream, trackSuccessfulUsage, checkGenerationAllowance, GenerationApiError } from './generationApi';
+import { requestGeneration, requestGenerationStream, trackSuccessfulUsage, checkGenerationAllowance, GenerationApiError } from './generationApi';
 
 // Effort token budget resolver (inline, avoids TS import in .js file)
 function resolveTokenBudget(effortLevel, coding, research) {
@@ -23,15 +23,11 @@ function resolveTokenBudget(effortLevel, coding, research) {
 }
 import { generateVideo as generateVideoWithProviders } from './videoService';
 import { buildSystemPrompt, FLAGSHIP_SYSTEM_PROMPT } from './systemPrompt';
-import { shouldAutoWebSearch, webSearch, formatCitations } from './webSearch';
+import { classifySearchIntent, shouldAutoWebSearch, webSearch, formatCitations } from './webSearch';
 import { AI_STUDIO_SYSTEM_PROMPT } from './aiStudioPrompt';
 import { GEMINI_FLASH_MODEL_ID, GEMINI_MODELS, GEMINI_PRO_MODEL_ID, isCodeGenerationPrompt, isWebsiteGenerationPrompt, normalizeGeminiModelId, toGeminiInlineData } from './aiModels';
 import { WEBSITE_BUILD_SYSTEM_PROMPT } from './websiteBuildPrompt';
-import { isExplicitBrowserAutomationIntent } from './browserAutomationIntent';
 import { buildImagePrompt } from './imageGen';
-import connectorManager from './connectorManager';
-import { checkExtensionConnected } from './browserAgentEngine';
-import { classifyGoogleConnectorIntents, executeGoogleConnectorFunction, getGoogleConnectorFunctionDeclarations, getGoogleConnectorFunctionProvider, getGoogleConnectorToolInstructions, isGoogleReconnectError, isWorkspaceMetricsWorkflowRequest, normalizeGoogleConnectorArguments, toGeminiFunctionDeclaration, toOpenAiFunctionTool } from './googleConnectorTools';
 
 // ─ SAFE ENVIRONMENT EXTRACTOR ─
 // Only browser-safe media variables are read here. Text-model credentials stay
@@ -74,8 +70,6 @@ const providerSystemPrompt = options => [
   buildSystemPrompt(options.contextMemory, undefined, options.aiBrain, options.userVault),
   options.studioMode ? AI_STUDIO_SYSTEM_PROMPT : '',
   options.websiteBuild ? WEBSITE_BUILD_SYSTEM_PROMPT : '',
-  getGoogleConnectorToolInstructions(options.connectorProviders || []),
-  options.connectorContext ? `NATIVE CONNECTORS CONTEXT:\n${options.connectorContext}` : '',
   // MODULE 7: Inject web search grounding
   options.flagship ? FLAGSHIP_SYSTEM_PROMPT : '',
   options._searchContext ? `\nWEB SEARCH RESULTS (cite inline as [1],[2] markers):\n${options._searchContext}` : '',
@@ -570,406 +564,7 @@ async function tryGeminiKeyWaterfall(prompt, contextMessages, preferredModel, op
   return null;
 }
 
-function requestedConnectorProvider(prompt, declarations = []) {
-  const text = String(prompt || '');
-  if (/\b(?:should\s+i|should\s+we|how\s+do\s+i|how\s+to|whether\s+i\s+should)\b/i.test(text)) return '';
-  // Pure email writing/drafting without explicit recipient address or inbox access stays a text task
-  if (/\b(?:write|draft|compose|create|generate|rewrite|edit)\s+(?:an?\s+)?(?:professional\s+|formal\s+|polite\s+|short\s+)?(?:e-?mail|cover\s*letter|letter|template)\b/i.test(text)
-    && !/\b(?:inbox|my\s+gmail|my\s+emails?|send\s+(?:it\s+)?via\s+gmail|to\s+[\w.+-]+@[\w.-]+\.[a-z]{2,})\b/i.test(text)) {
-    return '';
-  }
-  if (isWorkspaceMetricsWorkflowRequest(text)) return 'workspace';
-  if (isExplicitBrowserAutomationIntent(text) && !isCodingPrompt(text)) return 'computer';
-  const intents = classifyGoogleConnectorIntents(text);
-  if (intents.length) return intents[0];
-  const providers = new Set(declarations.map(declaration => typeof declaration === 'string' ? declaration : getGoogleConnectorFunctionProvider(declaration.name)));
-  if (providers.has('gmail') && /\b(?:gmail|inbox|e-?mails?|mail messages?)\b/i.test(text)
-    && /\b(?:send|read|review|summari[sz]e|draft|compose|search|check|show|list|find|retrieve|fetch|latest|recent|analy[sz]e|how\s+many|tell\s+me|what(?:'s|\s+is)\s+in)\b/i.test(text)) return 'gmail';
-  if (providers.has('calendar') && /\b(?:calendar|events?|meetings?|appointments?)\b/i.test(text)
-    && /\b(?:schedule|book|create|list|show|check|find|delete|remove|cancel|upcoming|analy[sz]e|tell\s+me|what(?:'s|\s+is)\s+on)\b/i.test(text)) return 'calendar';
-  if (providers.has('sheets') && /\b(?:spreadsheet|google\s*sheets?)\b/i.test(text)
-    && /\b(?:read|append|write|update|add|create|list|show|find|search)\b/i.test(text)) return 'sheets';
-  if (providers.has('forms') && /\b(?:google\s+)?forms?\b/i.test(text)
-    && /\b(?:read|create|make|build|show|list|responses?)\b/i.test(text)) return 'forms';
-  if (providers.has('drive') && /\bdrive\b/i.test(text)
-    && /\b(?:list|show|search|find|download|open|manage|delete|trash|inspect)\b/i.test(text)) return 'drive';
-  return '';
-}
-
-const asksForClarification = text => /\b(?:please\s+(?:provide|specify|share)|need(?:s)?\s+(?:the|a|an|more|some)|which\b|who\b|when\b|what\s+(?:date|time|subject|recipient|body|message)|what\s+should\s+i\s+(?:include|write)|would\s+you\s+like|could\s+you\s+(?:specify|share|provide)|before\s+i\s+can)\b/i.test(text);
-
-function connectorBadgeForResults(results = []) {
-  const providers = [...new Set(results
-    .filter(item => item?.executionVerified === true && item?.result && !item.result.error)
-    .map(item => getGoogleConnectorFunctionProvider(item.name)))];
-  const badges = { gmail: '📧 Gmail Connector', calendar: '📅 Google Calendar Connector', computer: '💻 Computer Agent', workspace: 'Google Workspace Workflow' };
-  return providers.map(provider => badges[provider]).filter(Boolean).join(' · ');
-}
-
-function connectorFailureResult({ name, error, model, provider, totalTokens, toolResults = [] }) {
-  const declaredProvider = getGoogleConnectorFunctionProvider(name);
-  const needsReconnect = isGoogleReconnectError(error);
-  const message = String(error?.message || '');
-  const inferredProvider = /(?:Google\s+)?Drive/i.test(message) ? 'drive'
-    : /(?:Google\s+)?Sheets/i.test(message) ? 'sheets'
-      : /Gmail/i.test(message) ? 'gmail' : declaredProvider;
-  const connectorProvider = needsReconnect ? (error?.connectorProvider || inferredProvider) : declaredProvider;
-  const providerName = ({ gmail: 'Gmail', calendar: 'Google Calendar', computer: '💻 Computer Agent', workspace: 'Google Workspace workflow', drive: 'Google Drive', sheets: 'Google Sheets' })[connectorProvider] || 'Google connector';
-  const completedActions = toolResults.filter(item => item?.executionVerified === true).map(item => item.name.replaceAll('_', ' '));
-  const failure = needsReconnect
-    ? 'OAuth Permission Required: Please re-connect your Gmail/Calendar account.'
-    : `${providerName} could not complete the request: ${error?.message || 'The connected service returned an invalid response.'}`;
-  const structuredError = { status: 'error', message: error?.message || 'The connector request failed.' };
-  const text = completedActions.length
-    ? `Completed and verified: ${completedActions.join(', ')}. A later connector action failed. ${failure}`
-    : needsReconnect ? failure : `${failure} No success is reported.`;
-  return {
-    text,
-    status: 'error',
-    error: structuredError,
-    message: structuredError.message,
-    model,
-    provider,
-    tokenUsage: { totalTokens },
-    connectorData: toolResults,
-    connectorProvider,
-    needsReconnect,
-    connectorExecutionFailed: true
-  };
-}
-
-function verifyConnectorToolResult(name, result, args = {}) {
-  if (result?.error || result?.success === false) throw new Error(result.error || 'The connector reported failure.');
-  if (name === 'workspace_create_folder_sheet_email_metrics'
-    && (!result?.folder?.id || !result?.spreadsheet?.id || !Number.isFinite(Number(result?.metrics?.sentCount)))) {
-    throw new Error('The workspace dispatcher did not return verified Drive, Sheets, and Gmail results.');
-  }
-  const isEmailSend = name === 'gmail_send_email'
-    || ['send_email', 'send_gmail', 'send_rich_email'].includes(name)
-    || (name === 'reply_and_draft' && result?.isDraft !== true);
-  if (isEmailSend) {
-    if (result?.verified !== true || !result?.id || !result?.threadId) {
-      throw new Error('Gmail did not return a verified HTTP 200 message ID and thread ID.');
-    }
-  }
-  if (name === 'calendar_create_event' || ['create_event', 'create_calendar_event'].includes(name)) {
-    if (result?.verified !== true || !result?.id) throw new Error('Google Calendar did not return a verified event ID.');
-  }
-  if (name === 'sheets_create_spreadsheet' || name === 'create_sheet') {
-    if (!result?.spreadsheetId) throw new Error('Google Sheets did not return a spreadsheet ID.');
-    if (args.folder_id && !result?.driveFile?.id) throw new Error('Google Drive did not confirm that the spreadsheet was moved into the requested folder.');
-  }
-  if (name === 'sheets_append_data' || ['append_row', 'append_sheet_row'].includes(name)) {
-    if (!result?.spreadsheetId || !result?.updates) throw new Error('Google Sheets did not confirm that the rows were appended.');
-  }
-  if (name === 'drive_create_folder' || name === 'create_drive_folder') {
-    if (!result?.id || result?.mimeType !== 'application/vnd.google-apps.folder') throw new Error('Google Drive did not confirm the new folder.');
-  }
-  if (name === 'computer_scan_system' && (result?.verified !== true || !result?.scannedAt)) {
-    throw new Error('The Computer Plugin did not return a verified scan.');
-  }
-}
-
-async function postConnectorModelRequest(endpoint, headers, payload, options, timeoutMs, provider, normalizedRetryPayload = payload) {
-  let requestPayload = payload;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const response = await fetchWithTimeout(endpoint, {
-      method: 'POST',
-      signal: options.signal,
-      headers,
-      body: JSON.stringify(requestPayload)
-    }, timeoutMs);
-    const data = await response.json().catch(() => ({}));
-    const schemaError = [400, 422].includes(response.status)
-      && /tool|function|schema|parameter|argument/i.test(String(data.error?.message || data.message || ''));
-    if (response.ok || attempt > 0 || !schemaError) return { response, data };
-    options.onProgress?.({ label: `${provider} is retrying with normalized tool schemas`, status: 'running' });
-    requestPayload = normalizedRetryPayload;
-  }
-  throw new Error(`${provider} tool request failed after schema normalization.`);
-}
-
-async function runGeminiConnectorToolProvider({ key, keyIndex, prompt, contextMessages, model, options, declarations }) {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-  const toolResults = [];
-  const executedCalls = new Map();
-  const declaredNames = new Set(declarations.map(item => item.name));
-  let totalTokens = 0;
-  const attachments = (options.attachments || []).map(toGeminiInlineData).filter(Boolean)
-    .map(({ mimeType, data }) => ({ inlineData: { mimeType, data } }));
-  const contents = [
-    ...contextMessages.filter(message => ['user', 'assistant', 'model'].includes(message.role)).map(message => ({
-      role: message.role === 'assistant' || message.role === 'model' ? 'model' : 'user',
-      parts: [{ text: String(message.content || '') }]
-    })),
-    { role: 'user', parts: [{ text: prompt }, ...attachments] }
-  ];
-  const makeResult = text => ({
-    text,
-    model,
-    provider: 'Google Gemini',
-    tokenUsage: { totalTokens },
-    connectorData: toolResults,
-    connectorBadge: connectorBadgeForResults(toolResults),
-    ...(toolResults.length ? { connectorProvider: getGoogleConnectorFunctionProvider(toolResults[0].name) } : {})
-  });
-
-  for (let round = 0; round < 4; round += 1) {
-    if (options.signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
-    const requestBody = {
-        contents,
-        system_instruction: { parts: [{ text: `${providerSystemPrompt({ ...options, connectorProviders: [...new Set(declarations.map(item => getGoogleConnectorFunctionProvider(item.name)))] })}\n\nIf a connector action is requested, call its function. Never claim an action succeeded unless the returned function result confirms it.` }] },
-        tools: [{ functionDeclarations: declarations.map(toGeminiFunctionDeclaration) }],
-        toolConfig: { functionCallingConfig: { mode: options.requireConnectorTool && round === 0 ? 'ANY' : 'AUTO' } },
-        generationConfig: { maxOutputTokens: Math.min(options.coding || options.flagship ? 16_384 : (MODEL_TIERS[options.tier]?.maxTokens || 8192), 2048), temperature: 0.4 }
-    };
-    const { response, data } = await postConnectorModelRequest(endpoint, { 'Content-Type': 'application/json' }, requestBody, options, 18_000, 'Google Gemini', {
-      ...requestBody,
-      tools: [{ functionDeclarations: declarations.map(declaration => toGeminiFunctionDeclaration(declaration)) }]
-    });
-    if (!response.ok) {
-      const error = new Error(`Gemini HTTP ${response.status}: ${data.error?.message || response.statusText}`);
-      error.status = response.status;
-      throw error;
-    }
-    totalTokens += Number(data.usageMetadata?.totalTokenCount || 0);
-    const candidate = data.candidates?.[0];
-    const modelContent = candidate?.content;
-    const parts = Array.isArray(modelContent?.parts) ? modelContent.parts : [];
-    if (!modelContent || !parts.length) throw new Error('Gemini returned an empty connector response.');
-    const calls = parts.map(part => part.functionCall).filter(call => call?.name);
-    if (!calls.length) {
-      const text = parts.map(part => part.text || '').join('').trim();
-      if (!text) {
-        if (toolResults.length) return makeResult('The connected API action completed and its response was verified.');
-        throw new Error('Gemini returned no text or function call.');
-      }
-      const requiredProvider = requestedConnectorProvider(prompt, declarations);
-      if (requiredProvider && !toolResults.length && !asksForClarification(text)) {
-        throw new Error('Gemini did not issue the required connector function call.');
-      }
-      options.onProvider?.({ provider: 'Google Gemini', model });
-      if (options.onToken) options.onToken(text);
-      return makeResult(text);
-    }
-
-    const normalizedCalls = calls.map(call => {
-      const name = call.name;
-      if (!declaredNames.has(name)) throw new Error(`Gemini requested an undeclared connector function: ${name}.`);
-      return { call, name, args: normalizeGoogleConnectorArguments(call.args, name) };
-    });
-    contents.push(modelContent);
-    const functionResponses = [];
-    for (const { call, name, args } of normalizedCalls) {
-      let result;
-      const signature = `${name}:${JSON.stringify(args)}`;
-      if (executedCalls.has(signature)) {
-        result = executedCalls.get(signature);
-      } else {
-        try {
-          options.onProgress?.({ label: `Executing ${name.replaceAll('_', ' ')}`, status: 'running' });
-          result = await executeGoogleConnectorFunction(name, args, { onProgress: options.onProgress, signal: options.signal });
-          verifyConnectorToolResult(name, result, args);
-          executedCalls.set(signature, result);
-        } catch (error) {
-          const message = error.message || 'Connector request failed.';
-          const failedResult = { name, result: { status: 'error', message, error: message } };
-          toolResults.push(failedResult);
-          options.onProgress?.({ label: `${name.replaceAll('_', ' ')} failed`, status: 'error', detail: error.message });
-          return connectorFailureResult({ name, error, model, provider: 'Google Gemini', totalTokens, toolResults });
-        }
-      }
-      const resultEntry = { name, result, executionVerified: true };
-      toolResults.push(resultEntry);
-      functionResponses.push({ functionResponse: { name, ...(call.id ? { id: call.id } : {}), response: { result } } });
-    }
-    contents.push({ role: 'user', parts: functionResponses });
-  }
-
-  return makeResult('The connected API action completed and its response was verified.');
-}
-
-async function runConnectorToolProvider({ provider, key, keyIndex, prompt, contextMessages, model, options, declarations }) {
-  const tools = declarations.map(declaration => toOpenAiFunctionTool(declaration));
-  const messages = [
-    { role: 'system', content: providerSystemPrompt(options) },
-    ...buildHistory(contextMessages, isComplexPrompt(prompt, options)),
-    { role: 'user', content: prompt }
-  ];
-  let totalTokens = 0;
-  let reconnectProvider = '';
-  let resolvedProvider = provider;
-  let resolvedModel = model;
-  const toolResults = [];
-  const executedCalls = new Map();
-  const completedResult = () => ({
-    text: `Connector results:\n${toolResults.map(({ name, result }) => `${name}: ${result?.error || JSON.stringify(result)}`).join('\n')}`,
-    model: resolvedModel,
-    provider: resolvedProvider,
-    tokenUsage: { totalTokens },
-    connectorData: toolResults,
-    connectorBadge: connectorBadgeForResults(toolResults),
-    ...(toolResults.length ? { connectorProvider: getGoogleConnectorFunctionProvider(toolResults[0].name) } : {}),
-    ...(reconnectProvider ? { needsReconnect: true, connectorProvider: reconnectProvider } : {})
-  });
-
-  for (let round = 0; round < 4; round += 1) {
-    if (options.signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
-    let completion;
-    try {
-      completion = await requestConnectorModel({ messages, tools, modelPreference: options.model, model }, options.currentUser, options.signal);
-      if (!completion) throw new Error('The server connector model route is unavailable.');
-    } catch (error) {
-      if (toolResults.length) return completedResult();
-      throw error;
-    }
-    resolvedProvider = completion.provider || resolvedProvider;
-    resolvedModel = completion.model || resolvedModel;
-    totalTokens += Number(completion.tokenUsage?.totalTokens || 0);
-    const assistantMessage = completion.assistantMessage;
-    if (!assistantMessage) {
-      if (toolResults.length) return completedResult();
-      throw new Error('The connector model returned an empty response.');
-    }
-    const calls = Array.isArray(assistantMessage.tool_calls) ? assistantMessage.tool_calls : [];
-    if (!calls.length) {
-      const text = typeof assistantMessage.content === 'string'
-        ? assistantMessage.content.trim()
-        : Array.isArray(assistantMessage.content) ? assistantMessage.content.map(part => part.text || '').join('').trim() : '';
-      if (!text) {
-        if (toolResults.length) return completedResult();
-        throw new Error('The connector model returned no text after connector execution.');
-      }
-      const requiredProvider = requestedConnectorProvider(prompt, declarations);
-      if (!toolResults.length && requiredProvider && !asksForClarification(text)) {
-        throw new Error(`${provider} did not issue the required connector function call.`);
-      }
-      options.onProvider?.({ provider: resolvedProvider, model: resolvedModel });
-      if (options.onToken) options.onToken(text);
-      return {
-        text,
-        model: resolvedModel,
-        provider: resolvedProvider,
-        tokenUsage: { totalTokens },
-        connectorData: toolResults,
-        ...(reconnectProvider ? { needsReconnect: true, connectorProvider: reconnectProvider } : {})
-      };
-    }
-
-    const normalizedCalls = calls.map(call => {
-      const name = call.function?.name || '';
-      if (!declarations.some(declaration => declaration.name === name)) {
-        throw new Error(`The connector model requested an undeclared function: ${name || '(empty name)'}.`);
-      }
-      return { call, name, args: normalizeGoogleConnectorArguments(call.function?.arguments, name) };
-    });
-    messages.push(assistantMessage);
-    for (const { call, name, args } of normalizedCalls) {
-      const signature = `${name}:${JSON.stringify(args)}`;
-      let result = executedCalls.get(signature);
-      if (!executedCalls.has(signature)) {
-        try {
-          options.onProgress?.({ label: `Executing ${name.replaceAll('_', ' ')}`, status: 'running' });
-          result = await executeGoogleConnectorFunction(name, args, { onProgress: options.onProgress, signal: options.signal });
-          verifyConnectorToolResult(name, result, args);
-        }
-        catch (error) {
-          if (isGoogleReconnectError(error)) {
-            reconnectProvider = getGoogleConnectorFunctionProvider(name);
-          }
-          const message = error.message || 'The Google connector request failed.';
-          const failedResult = { name, result: { status: 'error', message, error: message } };
-          toolResults.push(failedResult);
-          return connectorFailureResult({ name, error, model: resolvedModel, provider: resolvedProvider, totalTokens, toolResults });
-        }
-        executedCalls.set(signature, result);
-      }
-      toolResults.push({ name, result, executionVerified: true });
-      messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
-    }
-  }
-
-  return completedResult();
-}
-
-async function tryGoogleConnectorToolWaterfall(prompt, contextMessages, model, options, errors) {
-  const activeProviders = connectorManager.getActiveGoogleProviders().filter(provider => provider !== 'computer');
-  if (isExplicitBrowserAutomationIntent(prompt) && !isCodingPrompt(prompt) && await checkExtensionConnected()) {
-    activeProviders.push('computer');
-  }
-  const declarations = getGoogleConnectorFunctionDeclarations(activeProviders, prompt);
-  if (!declarations.length) return null;
-  const connectorOptions = {
-    ...options,
-    connectorProviders: activeProviders,
-    requireConnectorTool: true
-  };
-  const candidates = [{ provider: 'Universal Tool Adapter', key: '', keyIndex: 0, model }];
-  for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex += 1) {
-    const candidate = candidates[candidateIndex];
-    try {
-      const result = await runConnectorToolProvider({ ...candidate, prompt, contextMessages, options: connectorOptions, declarations });
-      if (result?.connectorExecutionFailed) return result;
-      return result;
-    } catch (error) {
-      if (options.signal?.aborted) throw error;
-      errors.push(`${candidate.provider} connector tools (key ${candidate.keyIndex + 1}): ${error.message}`);
-      if (candidates[candidateIndex + 1]?.provider === candidate.provider) continue;
-    }
-  }
-  return null;
-}
-
-/**
- * Groq Adapter
- */
-const tryGroq = async (prompt, contextMessages, tier = 'pro', options = {}) => {
-  if (!GROQ_KEY) throw new Error('No Groq key available');
-  const tierConfig = MODEL_TIERS[tier] || MODEL_TIERS.think;
-  const model = tierConfig.groqModel;
-
-  const messages = [
-    { role: 'system', content: providerSystemPrompt(options) },
-    ...buildHistory(contextMessages, isComplexPrompt(prompt, options)),
-    { role: 'user', content: prompt }
-  ];
-
-  const res = await fetchWithTimeout(
-    'https://api.groq.com/openai/v1/chat/completions',
-    {
-      method: 'POST',
-      signal: options.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${GROQ_KEY}`
-      },
-      body: JSON.stringify({
-        model,
-        messages,
-        ...(tier === 'think'
-          ? { max_completion_tokens: options.coding ? (options.maxTokens || CODE_GENERATION_MAX_TOKENS) : options.flagship ? 16_384 : tierConfig.maxTokens, reasoning_effort: 'high', reasoning_format: 'hidden', temperature: 0.6 }
-          : { max_tokens: options.coding || options.flagship ? (options.maxTokens || CODE_GENERATION_MAX_TOKENS) : tierConfig.maxTokens, temperature: 0.7 }),
-        ...(options.onToken ? { stream: true } : {})
-      })
-    },
-    12000
-  );
-
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(`Groq HTTP ${res.status}: ${err.error?.message || res.statusText}`);
-  }
-
-  options.onProvider?.({ provider: 'Groq LPU', model });
-  const text = await readOpenAiText(res, options);
-  if (!text) throw new Error('Groq returned empty text');
-
-  return {
-    text,
-    model,
-    provider: 'Groq LPU'
-  };
-};
+// Legacy connector waterfall purged — pure chat/search/media execution only
 
 // ─ MASTER UNIFIED ROUTER ─
 async function readDocxText(file) {
@@ -1063,42 +658,53 @@ export const apiRouter = {
     const simpleQuery = Boolean(options.simpleQuery);
     const directGeminiModel = String(requestedTier).startsWith('gemini-');
     const flagship = requestedTier === 'think' || requestedTier === 'gemini-2.5-pro' || requestedTier === 'gemini-3.8-flash';
-    const geminiSelected = requestedTier === 'gemini';
-    const intentGeminiModel = directGeminiModel ? requestedTier : 'gemini-3.8-flash';
-    const isMotionOrResearch = /\b(?:video|animation|motion|motion\s*graphics?|render|timeline|storyboard|gsap|canvas|keyframe|1080x1920|9:16|mp4|ffmpeg|ui\/ux\s*animation|lottie|threejs|webgl|shader|kinetic|research|deep\s*dive|in-depth|cite|citation|paper|sources|benchmark|analysis|audit|compare|investigate|thorough|diagram)\b/i.test(prompt);
+    const isMotionOrResearch = /\b(?:video|animation|motion|motion\s*graphics?|render|timeline|storyboard|gsap|canvas|keyframe|1080x1920|9:16|mp4|ffmpeg|ui\/ux\s*animation|lottie|threejs|three\.?js|webgl|shader|kinetic|3d\s*game|game|physics|simulation|research|deep\s*dive|in-depth|cite|citation|paper|sources|benchmark|analysis|audit|compare|investigate|thorough|diagram)\b/i.test(prompt);
     const effortNorm = String(options.effortLevel || options.effort || 'medium').toLowerCase();
     const isComplex = coding || websiteBuild || isMotionOrResearch || vision || effortNorm === 'high' || effortNorm === 'extra' || effortNorm === 'max';
-    const autoTier = isComplex ? 'gemini-3.8-flash' : 'gemini-3.5-flash-lite';
+    const strictModel = requestedTier !== 'auto';
+    const autoTier = 'gemini-3.8-flash';
     const tier = vision
       ? (directGeminiModel ? requestedTier : 'gemini-3.8-flash')
       : requestedTier === 'auto' ? autoTier : requestedTier;
-    const highTierCodeRequest = (coding || websiteBuild) && (flagship || requestedTier === 'gemini-3.8-flash' || requestedTier === 'auto' || requestedTier === 'pro');
+    const highTierCodeRequest = (coding || websiteBuild || isMotionOrResearch) && (flagship || requestedTier === 'gemini-3.8-flash' || requestedTier === 'auto' || requestedTier === 'pro');
     const tokenBudget = resolveTokenBudget(effortNorm, coding || websiteBuild, isMotionOrResearch);
     options = { ...options, coding, websiteBuild, flagship: highTierCodeRequest || isComplex, maxTokens: Math.max(tokenBudget, isComplex ? CODE_GENERATION_MAX_TOKENS : 16_384), tier, preferBestKey: flagship || isComplex, streamState: options.streamState || { sent: false } };
-    const errors = [];
+
+    // Smart Auto Search & Real-World Image Discovery (blocks greetings like "Hi")
+    const searchIntent = classifySearchIntent(prompt, {
+      enableWebSearch: Boolean(options.webSearch),
+      hasAttachments: vision,
+      isCoding: coding || websiteBuild
+    });
     let webCitations = [];
-    const shouldSearch = (Boolean(options.webSearch) || (!vision && !coding && !websiteBuild && shouldAutoWebSearch(prompt))) && Boolean(prompt);
-    // Live web search grounding
-    if (shouldSearch) {
+    let webImages = [];
+    if (searchIntent.shouldSearch && (searchIntent.query || prompt)) {
+      options.onProgress?.({
+        label: searchIntent.urls?.length ? 'Reading source pages...' : 'Searching live web via Tavily & Serper...',
+        status: 'running'
+      });
       try {
-        const { results, context } = await webSearch(prompt, { signal: options.signal });
-        if (context) {
-          options = { ...options, _searchContext: context };
-          webCitations = results;
-        }
+        const searchOut = await webSearch(searchIntent.query || prompt, {
+          signal: options.signal,
+          wantsImages: searchIntent.wantsImages,
+          urls: searchIntent.urls
+        });
+        if (searchOut?.context) options = { ...options, _searchContext: searchOut.context };
+        if (Array.isArray(searchOut?.results)) webCitations = searchOut.results;
+        if (Array.isArray(searchOut?.images)) webImages = searchOut.images;
+        options.onProgress?.({
+          label: searchOut?.results?.length ? `Found ${searchOut.results.length} verified sources` : 'Web search checked',
+          status: 'done'
+        });
       } catch (searchErr) {
         if (options.signal?.aborted) throw searchErr;
         console.warn('[Chat] Web search failed:', searchErr.message);
+        options.onProgress?.({ label: 'Proceeding with model knowledge', status: 'done' });
       }
     }
     const messages = [...buildHistory(contextMessages), { role: 'user', content: prompt }];
-    const geminiModel = options.computerAgent && options.computerVision
-      ? GEMINI_FLASH_MODEL
-      : directGeminiModel ? requestedTier : geminiSelected ? intentGeminiModel : flagship ? GEMINI_PRO_MODEL_ID : (MODEL_TIERS[tier]?.geminiModel || 'gemini-3.8-flash');
 
-    // Stream first, then let the server's authenticated request path enforce
-    // limits. The extra allowance round trip was delaying every non-trivial
-    // first token and duplicated the server quota check.
+    // Stream first, then let the server's authenticated request path enforce limits.
     if (!simpleQuery && !options.onToken) {
       await ensureGenerationAllowance('chat', options.currentUser, {
         modelPreference: requestedTier,
@@ -1108,137 +714,66 @@ export const apiRouter = {
       });
     }
 
-    const requestedProvider = simpleQuery ? '' : requestedConnectorProvider(prompt, ['gmail', 'calendar', 'sheets', 'forms', 'drive', 'computer']);
-    // Restoring the Google session can involve IndexedDB and Firestore. Normal
-    // chat turns do not need it; restore only when the prompt requests a tool.
-    const activeConnectorProviders = requestedProvider ? await connectorManager.restoreSession() : [];
-    options = { ...options, connectorProviders: activeConnectorProviders };
-    if (requestedProvider === 'workspace') {
-      const requiredProviders = ['drive', 'sheets', 'gmail'];
-      const missingProviders = requiredProviders.filter(provider => !activeConnectorProviders.includes(provider));
-      if (missingProviders.length) {
-        const labels = { drive: 'Google Drive', sheets: 'Google Sheets', gmail: 'Gmail' };
-        return await syncUsage({
-          text: `Connect ${missingProviders.map(provider => labels[provider]).join(', ')} to run the folder, spreadsheet, and sent-email workflow.`,
-          status: 'error', error: { status: 'error', message: `Missing active connectors: ${missingProviders.join(', ')}.` },
-          model: 'Native API Connectors', provider: 'Google Workspace Dispatcher',
-          connectorProvider: 'workspace', connectorExecutionFailed: true, connectorData: []
-        }, 'chat', options.currentUser);
-      }
-    }
-    if (requestedProvider && ['gmail', 'calendar', 'sheets', 'forms', 'drive'].includes(requestedProvider) && !activeConnectorProviders.includes(requestedProvider)) {
-      const message = ['gmail', 'calendar'].includes(requestedProvider)
-        ? 'OAuth Permission Required: Please re-connect your Gmail/Calendar account.'
-        : 'OAuth Permission Required: Please re-connect your Google account.';
-      return await syncUsage({
-        text: message,
-        status: 'error', error: { status: 'error', message },
-        model: 'Zulora AI', provider: 'Native API Connectors', needsReconnect: true,
-        connectorProvider: requestedProvider, connectorExecutionFailed: true, connectorData: []
-      }, 'chat', options.currentUser);
-    }
-    if (requestedProvider === 'computer' && !await checkExtensionConnected()) {
-      const message = 'Computer scan not completed: install and connect the Zulora Computer Plugin to run a live scan.';
-      return await syncUsage({
-        text: message,
-        status: 'error', error: { status: 'error', message },
-        model: 'Computer Plugin', provider: 'Computer Agent Plugin',
-        connectorProvider: 'Computer Plugin', connectorExecutionFailed: true, connectorData: []
-      }, 'chat', options.currentUser);
-    }
-
-    if (requestedProvider && (activeConnectorProviders.includes(requestedProvider) || requestedProvider === 'computer' || requestedProvider === 'workspace')) {
-      try {
-        const connectorResult = await tryGoogleConnectorToolWaterfall(prompt, contextMessages, geminiModel, options, errors);
-        if (connectorResult?.text) return await syncUsage(connectorResult, 'chat', options.currentUser);
-        if (requestedProvider) {
-          const serviceName = requestedProvider === 'computer' ? 'Computer Plugin' : requestedProvider === 'workspace' ? 'Google Workspace workflow' : requestedProvider === 'calendar' ? 'Google Calendar' : requestedProvider === 'sheets' ? 'Google Sheets' : 'Gmail';
-          const message = `${serviceName} could not execute the requested action. No successful API or agent response was received.`;
-          return await syncUsage({
-            text: message,
-            status: 'error', error: { status: 'error', message },
-            model: geminiModel, provider: 'Native API Connectors',
-            connectorProvider: requestedProvider, connectorExecutionFailed: true, connectorData: []
-          }, 'chat', options.currentUser);
-        }
-      } catch (error) {
-        if (options.signal?.aborted || isQuotaAuthorityError(error)) throw error;
-        if (requestedProvider) {
-          const message = requestedProvider === 'computer'
-            ? `Computer scan not completed: ${error.message}`
-            : isGoogleReconnectError(error)
-              ? 'OAuth Permission Required: Please re-connect the requested Google service.'
-              : `${requestedProvider === 'workspace' ? 'Google Workspace workflow' : requestedProvider} could not complete the requested action: ${error.message}`;
-          return await syncUsage({
-            text: message,
-            status: 'error', error: { status: 'error', message: error.message || message },
-            model: geminiModel, provider: 'Native API Connectors',
-            connectorProvider: requestedProvider,
-            needsReconnect: requestedProvider !== 'computer' && isGoogleReconnectError(error),
-            connectorExecutionFailed: true, connectorData: []
-          }, 'chat', options.currentUser);
-        }
-        errors.push(`Google connector tool execution: ${error.message}`);
-      }
-    }
-
     let emittedStreamTokens = false;
-    if (!options.computerAgent) {
-      try {
-        const chatPayload = {
-          messages,
-          contextMemory: options.contextMemory,
-          aiBrain: options.aiBrain || null,
-          userVault: options.userVault || null,
-          activeConnectorProviders,
-          studioMode: Boolean(options.studioMode),
-          modelId: requestedTier,
-          model: requestedTier,
-          modelPreference: requestedTier,
-          enableWebSearch: Boolean(options.webSearch),
-          searchResults: webCitations,
-          attachments: options.attachments || [],
-          simpleQuery,
-          coding,
-          flagship,
-          effortLevel: options.effortLevel || 'medium',
-          effortTokenBudget: resolveTokenBudget(options.effortLevel || 'medium', coding, false)
-        };
-        const serverResult = options.onToken
-          ? await requestGenerationStream(chatPayload, options.currentUser, token => {
-            if (token) emittedStreamTokens = true;
-            options.onToken(token);
-          }, () => {
-            emittedStreamTokens = false;
-            options.onReset?.();
-          }, route => options.onProvider?.(route), options.signal, Boolean(options.guestMode && !options.currentUser?.uid))
-          : await requestGeneration('chat', chatPayload, options.currentUser, '/api/chat', options.signal);
-        if (serverResult?.text || (emittedStreamTokens && serverResult)) {
-          const mergedSources = (Array.isArray(serverResult?.sources) && serverResult.sources.length)
-            ? serverResult.sources
-            : webCitations;
-          const streamOutput = {
-            text: serverResult?.text || '',
-            model: serverResult?.model || (requestedTier === 'auto' ? autoTier : requestedTier),
-            provider: serverResult?.provider || 'Zulora AI',
-            ...(mergedSources.length ? { sources: mergedSources } : {})
-          };
-          return await syncUsage(streamOutput, 'chat', options.currentUser);
-        }
-        if (options.guestMode && !options.currentUser?.uid && !import.meta.env.DEV) {
-          throw new GenerationApiError('The demo service is temporarily unavailable. Please retry in a moment.', 503);
-        }
-      } catch (error) {
-        if (options.signal?.aborted) throw error;
-        if (isQuotaAuthorityError(error) || (options.guestMode && !import.meta.env.DEV)) throw error;
-        if (options.onToken && emittedStreamTokens) {
-          options.onReset?.();
+    try {
+      const chatPayload = {
+        messages,
+        contextMemory: options.contextMemory,
+        aiBrain: options.aiBrain || null,
+        userVault: options.userVault || null,
+        studioMode: Boolean(options.studioMode),
+        modelId: requestedTier,
+        model: requestedTier,
+        modelPreference: requestedTier,
+        strictModel,
+        enableWebSearch: Boolean(options.webSearch),
+        searchResults: webCitations,
+        searchImages: webImages,
+        attachments: options.attachments || [],
+        simpleQuery,
+        coding: coding || websiteBuild || isMotionOrResearch,
+        flagship: highTierCodeRequest || flagship,
+        effortLevel: options.effortLevel || 'medium',
+        effortTokenBudget: resolveTokenBudget(options.effortLevel || 'medium', coding || websiteBuild, isMotionOrResearch)
+      };
+      const serverResult = options.onToken
+        ? await requestGenerationStream(chatPayload, options.currentUser, token => {
+          if (token) emittedStreamTokens = true;
+          options.onToken(token);
+        }, () => {
           emittedStreamTokens = false;
-        }
-        if (options.onToken && error instanceof GenerationApiError && (error.status === 401 || error.status === 403)) throw error;
-        if (vision) throw error;
-        console.warn('[Chat] Server generation route unavailable:', error.message);
+          options.onReset?.();
+        }, route => options.onProvider?.(route), options.signal, Boolean(options.guestMode && !options.currentUser?.uid))
+        : await requestGeneration('chat', chatPayload, options.currentUser, '/api/chat', options.signal);
+      if (serverResult?.text || (emittedStreamTokens && serverResult)) {
+        const mergedSources = (Array.isArray(serverResult?.sources) && serverResult.sources.length)
+          ? serverResult.sources
+          : webCitations;
+        const mergedImages = (Array.isArray(serverResult?.images) && serverResult.images.length)
+          ? serverResult.images
+          : webImages;
+        const streamOutput = {
+          text: serverResult?.text || '',
+          model: serverResult?.model || (requestedTier === 'auto' ? autoTier : requestedTier),
+          provider: serverResult?.provider || 'Zulora AI',
+          ...(mergedSources.length ? { sources: mergedSources } : {}),
+          ...(mergedImages.length ? { images: mergedImages } : {})
+        };
+        return await syncUsage(streamOutput, 'chat', options.currentUser);
       }
+      if (options.guestMode && !options.currentUser?.uid && !import.meta.env.DEV) {
+        throw new GenerationApiError('The demo service is temporarily unavailable. Please retry in a moment.', 503);
+      }
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      if (isQuotaAuthorityError(error) || (options.guestMode && !import.meta.env.DEV)) throw error;
+      if (options.onToken && emittedStreamTokens) {
+        options.onReset?.();
+        emittedStreamTokens = false;
+      }
+      if (options.onToken && error instanceof GenerationApiError && (error.status === 401 || error.status === 403)) throw error;
+      if (vision) throw error;
+      console.warn('[Chat] Server generation route unavailable:', error.message);
     }
     if (options.signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
     if (vision) {
@@ -1257,7 +792,8 @@ export const apiRouter = {
             text: text.trim(),
             provider: 'Pollinations AI (Direct Fallback)',
             model: 'mistral',
-            ...(webCitations.length ? { sources: webCitations } : {})
+            ...(webCitations.length ? { sources: webCitations } : {}),
+            ...(webImages.length ? { images: webImages } : {})
           };
           if (options.onToken) options.onToken(text.trim());
           return await syncUsage(clientFallbackResult, 'chat', options.currentUser);
@@ -1268,9 +804,13 @@ export const apiRouter = {
     }
 
     return await syncUsage({
-      text: "I am ready. How can I assist you today?",
+      text: webCitations.length
+        ? `Here is what web search retrieved:\n\n${webCitations.map((s, i) => `**${i + 1}. [${s.title}](${s.url})**\n${s.snippet || ''}`).join('\n\n')}`
+        : "I am ready. How can I assist you today?",
       provider: 'Zulora Resilient Fallback',
-      model: 'system-safe'
+      model: 'system-safe',
+      ...(webCitations.length ? { sources: webCitations } : {}),
+      ...(webImages.length ? { images: webImages } : {})
     }, 'chat', options.currentUser);
   },
 

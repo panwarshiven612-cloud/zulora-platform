@@ -57,8 +57,8 @@ export function isImageGenIntent(value) {
   const p = String(value || '').trim().toLowerCase();
   if (!p) return false;
 
-  // Negative checks: explanations, code, or technical/scientific diagrams
-  if (/\b(?:how to|explain|what is|why is|code an? image|html image|img tag|read image|ocr|analy[sz]e(?:\s+this)?\s+image|describe(?:\s+this)?\s+image|extract text|what(?:'s| is) in (?:this|the) image|diagram|flowchart|flow\s*chart|schematic|waveform|oscilloscope|ray\s+diagram|circuit|architecture\s+diagram|block\s+diagram)\b/i.test(p)) {
+  // Negative checks: real-world web photo lookup, explanations, code, or technical/scientific diagrams
+  if (/\b(?:how to|explain|what is|why is|code an? image|html image|img tag|read image|ocr|analy[sz]e(?:\s+this)?\s+image|describe(?:\s+this)?\s+image|extract text|what(?:'s| is) in (?:this|the) image|diagram|flowchart|flow\s*chart|schematic|waveform|oscilloscope|ray\s+diagram|circuit|architecture\s+diagram|block\s+diagram|real\s+(?:[\w-]+\s+){0,2}(?:photo|picture|image|pic|snapshot)s?|(?:original|actual|authentic|nasa|spacex|wikipedia|google|live|web|internet)\s+(?:[\w-]+\s+){0,2}(?:photo|picture|image)s?|photo\s*realistic\s+like\s+original|(?:find|search)\s+(?:real\s+)?(?:photo|picture|image)s?)\b/i.test(p)) {
     return false;
   }
 
@@ -93,11 +93,11 @@ export function isImageGenIntent(value) {
 
 export function isCodeGenerationPrompt(value) {
   if (isImageGenIntent(value)) return false;
-  return /(?:\bcode\b|\bhtml\b|\bcss\b|\bjavascript\b|\btypescript\b|\breact\b|\bfunction\b|\bfrontend\b|\bweb development\b|\bbuild\s+(?:a\s+|an\s+|me\s+)?(?:[\w-]+\s+){0,3}(?:website|web\s*app|application|app|site|ui|tool|dashboard|portfolio|landing\s+page)\b|\bwebsite\b|\bwebpage\b|\bweb app\b|\blanding page\b|\bportfolio\b|\binteractive app\b|\bcomplete application\b)/i.test(String(value || ''));
+  return /(?:\bcode\b|\bhtml\b|\bcss\b|\bjavascript\b|\btypescript\b|\breact\b|\bfunction\b|\bfrontend\b|\bweb development\b|\bthree\.?js\b|\bwebgl\b|\b3d\s*(?:game|scene|world|animation|physics|simulation|model)\b|\b(?:game|physics)\s*(?:engine|loop|simulation)\b|\bbuild\s+(?:a\s+|an\s+|me\s+)?(?:[\w-]+\s+){0,4}(?:website|web\s*app|application|app|site|ui|tool|dashboard|portfolio|landing\s+page|game|3d\s*\w+|animation|simulation)\b|\bwebsite\b|\bwebpage\b|\bweb app\b|\blanding page\b|\bportfolio\b|\binteractive app\b|\bcomplete application\b)/i.test(String(value || ''));
 }
 
 export function isWebsiteGenerationPrompt(value) {
   const prompt = String(value || '');
-  return /\b(?:build|create|make|design|develop|generate|code)\b.{0,80}\b(?:website|web\s*site|webpage|landing\s+page|web\s+app|portfolio|dashboard|saas|site)\b/i.test(prompt)
-    || /\b(?:website|webpage|landing\s+page|portfolio)\b.{0,70}\b(?:from\s+scratch|with\s+html|single[- ]file|responsive|interactive|full)\b/i.test(prompt);
+  return /\b(?:build|create|make|design|develop|generate|code)\b.{0,80}\b(?:website|web\s*site|webpage|landing\s+page|web\s+app|portfolio|dashboard|saas|site|3d\s*game|game|three\.?js|webgl|animation|motion\s+scene|simulation)\b/i.test(prompt)
+    || /\b(?:website|webpage|landing\s+page|portfolio|3d\s*game|webgl)\b.{0,70}\b(?:from\s+scratch|with\s+html|single[- ]file|responsive|interactive|full)\b/i.test(prompt);
 }
