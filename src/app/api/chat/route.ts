@@ -18,6 +18,7 @@ import { MASTER_SYSTEM_PROMPT } from '../../../lib/llm/prompts/systemPrompt';
 import { buildInjectedConnectorContext, ConnectorContextPayload } from '../../../lib/connectors';
 import { isResearchQuery, formatResearchPrompt, getResearchTokenBudget, RESEARCH_TOKEN_BUDGET } from '../../../lib/ai/researchFormatter';
 import { shouldAutoWebSearch, webSearch } from '../../../services/webSearch';
+import { smartBrowse, formatBrowseContext } from '../../../lib/search/webBrowser';
 import { toGeminiInlineData } from '../../../services/aiModels';
 
 // Dynamic effort-level token budget resolver scaling up to 65,536 tokens
@@ -389,10 +390,29 @@ export async function POST(req: Request) {
   let searchSources: any[] = Array.isArray((body as any).searchResults) ? (body as any).searchResults : [];
   if (wantsWebSearch && !searchSources.length && lastUserPrompt) {
     try {
-      const searchOut = await webSearch(lastUserPrompt, { fetchSnippets: true });
-      if (searchOut?.context) effectiveSystemPrompt += `\n\n${searchOut.context}`;
-      searchSources = searchOut?.results || [];
-    } catch {}
+      // Primary: Tavily + Serper live web search
+      const browseOut = await smartBrowse(lastUserPrompt, {
+        includeAnswer: true,
+        includeImages: true,
+        maxResults: 6,
+        searchDepth: 'basic',
+      });
+      const browseContext = formatBrowseContext(browseOut, 6000);
+      if (browseContext) effectiveSystemPrompt += `\n\n${browseContext}`;
+      searchSources = browseOut.results.map(r => ({
+        title: r.title,
+        url: r.url,
+        domain: r.domain,
+        snippet: r.snippet,
+      }));
+    } catch {
+      // Fallback: legacy DDG-based search
+      try {
+        const searchOut = await webSearch(lastUserPrompt, { fetchSnippets: true });
+        if (searchOut?.context) effectiveSystemPrompt += `\n\n${searchOut.context}`;
+        searchSources = searchOut?.results || [];
+      } catch {}
+    }
   }
 
   // Deep Research 8-Part Structured Output Injection & Token Budget Scaling

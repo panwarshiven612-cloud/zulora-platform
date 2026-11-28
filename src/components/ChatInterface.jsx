@@ -1509,87 +1509,14 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         }
       }
       if (generationController.signal.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
-      if (!simpleQuery) pushThinkingStep('Checking active connectors & workspace context...', 'done');
+      if (!simpleQuery) pushThinkingStep('Analyzing request...', 'done');
       const detectedConnector = simpleQuery ? null : detectConnectorTask(basePrompt);
-      const trackEmailAction = detectedConnector === 'gmail'
-        && /\b(send|draft|compose)\b/i.test(basePrompt)
-        && /\bto\s+[\w.+-]+@[\w.-]+\.[a-z]{2,}/i.test(basePrompt)
-        && /\bsubject\b/i.test(basePrompt)
-        && /\b(body|message|saying)\b/i.test(basePrompt);
-      let browserTask = null;
-      if (!simpleQuery && isExplicitBrowserAutomationIntent(basePrompt) && !codeGenerationRequest) {
-        if (!await checkExtensionConnected()) {
-          browserTask = {
-            handled: true,
-            executed: false,
-            provider: 'Computer Plugin',
-            error: 'The Zulora Computer Plugin is not connected.',
-            text: 'Computer action not completed: connect the Zulora Computer Plugin to run browser automation.'
-          };
-          pushThinkingStep('Computer Plugin is not connected', 'error');
-        } else {
-        const today = new Date().toISOString().slice(0, 10);
-        const lastRunDate = localStorage.getItem('zulora_plugin_last_date');
-        const priorRuns = lastRunDate === today ? Math.max(0, Number(localStorage.getItem('zulora_plugin_daily_count')) || 0) : 0;
-        if (!isPro && priorRuns >= 10) {
-          browserTask = { handled: true, text: 'The free Computer Plugin limit is 10 tasks per day. Your daily allowance resets tomorrow.' };
-          pushThinkingStep('Checking Computer Plugin daily allowance', 'error', 'Daily free limit reached');
-        } else {
-          if (!isPro) {
-            const nextRuns = priorRuns + 1;
-            localStorage.setItem('zulora_plugin_last_date', today);
-            localStorage.setItem('zulora_plugin_daily_count', String(nextRuns));
-            if (currentUser?.uid) setDoc(doc(db, 'users', currentUser.uid), { dailyPluginUsage: { date: today, count: nextRuns, updatedAt: Date.now() } }, { merge: true }).catch(() => {});
-          }
-          pushThinkingStep('Connecting to the active Computer Plugin');
-          let result;
-          const automationTask = backgroundTaskManager.runTracked('automation', `Computer action: ${basePrompt.slice(0, 64)}`, async updateProgress => {
-            updateProgress(5);
-            const actionResult = await executeCommand(basePrompt, currentUser, entry => pushThinkingStep(entry.label, entry.status, entry.detail));
-            updateProgress(100);
-            return actionResult;
-          });
-          try { result = await automationTask.promise; }
-          catch (error) { result = { ok: false, error: error.message || 'Computer action failed.' }; }
-          browserTask = {
-            handled: true,
-            executed: result?.ok === true && result?.status === 'done',
-            text: result?.ok || result?.success
-              ? (result.text || result.message || 'The Computer Plugin completed the requested browser actions.')
-              : `The Computer Plugin could not complete the browser action: ${result?.error || 'No completion response was received.'}`,
-            data: result,
-            provider: 'Computer Plugin'
-          };
-          pushThinkingStep('Browser automation finished', result?.ok || result?.success ? 'done' : 'error', result?.error || '');
-        }
-        }
-      }
-      const modelToolProvider = !simpleQuery && ['gmail', 'calendar', 'sheets', 'forms', 'drive'].includes(detectedConnector)
-        && connectorManager.getActiveGoogleProviders().includes(detectedConnector);
-      const executeNativeConnector = () => executeConnectorTask(basePrompt, {
-        signal: generationController.signal,
-        onStatus: status => {
-          setShowThinking(Boolean(status));
-          if (status) pushThinkingStep('Executing a connected service action');
-        },
-        onLog: entry => pushThinkingStep(entry.label, entry.status, entry.detail)
-      });
-      const connectorTask = simpleQuery || browserTask?.handled || modelToolProvider || detectedConnector === 'drive' ? null : trackEmailAction
-        ? await backgroundTaskManager.runTracked('email', `Gmail action: ${basePrompt.slice(0, 64)}`, async updateProgress => {
-          updateProgress(5);
-          const result = await executeNativeConnector();
-          updateProgress(100);
-          return result;
-        }).promise
-        : await executeNativeConnector();
-      const driveTask = simpleQuery || browserTask?.handled || connectorTask?.handled
-        ? null
-        : await executeDriveChatIntent(basePrompt, { files: attachments });
-      const directTask = browserTask?.handled
-        ? browserTask
-        : connectorTask?.handled
-        ? connectorTask
-        : driveTask?.handled && !driveTask.useLLM ? driveTask : null;
+      const trackEmailAction = false; // Legacy email connector disabled
+      const browserTask = null; // Computer Plugin removed
+      const modelToolProvider = false; // Legacy connector routing disabled
+      const connectorTask = null; // Legacy email connector disabled
+      const driveTask = null; // Legacy Drive chat disabled
+      const directTask = null; // All legacy connector tasks purged
 
       // MODULE 2: In-chat image/video generation & editing intercept
       const hasImageAttach = attachmentPayloads.some(p => p.mimeType?.startsWith('image/'));
@@ -1770,24 +1697,11 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         }
       }
 
-      pushThinkingStep(enableWebSearch ? 'Searching the web and grounding the answer' : 'Sending request to the model');
-      const directResult = directTask ? {
-          text: directTask.text,
-          model: browserTask?.handled ? 'Computer Plugin' : connectorTask?.handled ? 'Zulora Connectors' : 'Zulora Drive',
-          provider: browserTask?.handled ? 'Browser Automation' : connectorTask?.handled ? 'Native API Connectors' : 'Zulora Drive Tools',
-          connectorData: directTask.data,
-          emailDispatch: directTask.emailDispatch,
-          connectorBadge: directTask.executed === true
-            ? browserTask?.handled ? '💻 Computer Agent Plugin'
-              : directTask.provider === 'gmail' ? '📧 Gmail Connector'
-                : directTask.provider === 'calendar' ? '📅 Google Calendar Connector' : ''
-            : '',
-          usage: { tracked: false, processedTokens: 0 },
-          tokenUsage: { totalTokens: 0 }
-        } : null;
+      pushThinkingStep(enableWebSearch ? 'Searching live web via Tavily & Serper...' : 'Analyzing request...');
+      const directResult = null; // All legacy connector direct tasks purged
       let updateCodeTaskProgress = () => {};
       const generateModelResponse = () => apiRouter.generateChat(
-        driveTask?.useLLM ? `${fullPrompt}\n\n${driveTask.context}` : fullPrompt,
+        fullPrompt,
         contextMessages,
         {
           model: modelPreference,
@@ -1803,8 +1717,8 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           userVault,
           personalMemory: personalMemoryPrompt || personalMemoryContext,
           guestMode: Boolean(guestMode && !currentUser?.uid),
-          connectorContext: simpleQuery ? '' : connectorContext,
-          attachments: [...attachmentPayloads, ...(driveTask?.attachments || [])],
+          connectorContext: '',
+          attachments: [...attachmentPayloads],
           onProgress: entry => pushThinkingStep(entry.label, entry.status, entry.detail),
           onToken: token => {
             if (!token) return;
@@ -1816,7 +1730,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
             if (!isRequestCurrent()) return;
             if (!hasLoggedFirstToken) {
               hasLoggedFirstToken = true;
-              pushThinkingStep('Streaming ultra-fast response tokens...', 'running');
+              pushThinkingStep('Synthesizing response...', 'running');
               clearTimeout(thinkingTimerRef.current);
               setShowThinking(false);
               flushStreamImmediately();
