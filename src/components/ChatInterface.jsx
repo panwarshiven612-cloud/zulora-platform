@@ -466,7 +466,7 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
 
   return (
     <div
-      className={`group flex items-start gap-3 animate-fade-slide ${isUser ? 'flex-row-reverse' : ''}`}
+      className={`group flex items-start gap-3 ${isUser ? 'flex-row-reverse animate-fade-slide' : ''}`}
       onMouseEnter={() => setShowActions(true)}
       onMouseLeave={() => setShowActions(false)}
     >
@@ -504,12 +504,12 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
           )}
         </div>
 
-        {/* Bubble */}
+        {/* Message body: clean editorial prose flow for AI responses, bubble for user prompts */}
         <div
-          className={`relative min-w-0 max-w-full overflow-hidden rounded-2xl px-4 py-3 shadow-sm transition-all duration-200
+          className={`relative min-w-0 max-w-full transition-colors duration-200
             ${isUser
-              ? 'bg-gradient-to-br from-sky-500 to-sky-600 text-white rounded-tr-sm'
-              : 'glass-pearl dark:glass-dark border border-white/60 dark:border-slate-700/60 rounded-tl-sm text-slate-800 dark:text-slate-200'
+              ? 'overflow-hidden rounded-2xl rounded-tr-sm px-4 py-3 shadow-sm bg-gradient-to-br from-sky-500 to-sky-600 text-white'
+              : 'w-full px-1 py-1.5 text-slate-800 dark:text-slate-100'
             }`}
         >
           {isUser ? (
@@ -793,6 +793,8 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   const chatMountedRef = useRef(true);
   // App-switch stream persistence: tracks page visibility without aborting active streams
   const isHiddenRef = useRef(false);
+  // Distinguishes user-initiated stop from navigation/session-switch abort
+  const userRequestedStopRef = useRef(false);
   const modelPreferenceKey = `${CHAT_MODEL_PREFERENCE_KEY}_${currentUser?.uid || 'guest'}`;
   const skipModelPreferenceWriteRef = useRef(false);
 
@@ -836,12 +838,16 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   const stopGeneration = useCallback(() => {
     const controller = activeGenerationControllerRef.current;
     if (!controller) return;
+    // Mark as user-initiated so unmount/session-switch abort handlers know not to discard partial results
+    userRequestedStopRef.current = true;
     controller.abort();
     activeGenerationControllerRef.current = null;
     sendingRef.current = false;
     setLoading(false);
     setShowThinking(false);
     setMediaAnalysisStatus('');
+    // Reset flag after a tick so future aborts are clean
+    setTimeout(() => { userRequestedStopRef.current = false; }, 0);
   }, []);
 
   useEffect(() => {
@@ -849,7 +855,11 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
     return () => {
       chatMountedRef.current = false;
       clearTimeout(thinkingTimerRef.current);
-      activeGenerationControllerRef.current?.abort();
+      // Do NOT abort active generation on unmount/session-switch — let it complete in background
+      // Only abort if user explicitly clicked stop (userRequestedStopRef.current === true)
+      if (userRequestedStopRef.current) {
+        activeGenerationControllerRef.current?.abort();
+      }
       for (const cleanup of activeStreamCleanupsRef.current) cleanup();
       activeStreamCleanupsRef.current.clear();
     };
@@ -890,13 +900,14 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
     return () => previews.forEach(url => URL.revokeObjectURL(url));
   }, [attachments]);
 
-  // Sync messages when activeSession changes
+  // Sync messages when activeSession changes, without clobbering an active live stream
   useEffect(() => {
     if (Array.isArray(activeSession?.messages)) {
       const sessionIsLive = Array.from(activeRequestsRef.current.values()).includes(activeSession.id);
+      if (sessionIsLive) return;
       setMessages(activeSession.messages
         .filter(message => message && typeof message === 'object')
-        .map(message => message.streaming && !sessionIsLive
+        .map(message => message.streaming
           ? { ...message, streaming: false, interrupted: true }
           : message));
     } else {
@@ -1720,12 +1731,24 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         return finalMessages;
       });
 
-      // Background push notification when user has navigated away or tab is hidden
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      // Dispatch in-app toast & browser Web Notification when task finishes in another chat/tab/background
+      const isTabHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      const switchedSessionOrTab = !isRequestCurrent();
+      if ((switchedSessionOrTab || isTabHidden) && typeof window !== 'undefined') {
+        const shortLabel = (sessionTitle && sessionTitle !== 'Untitled Chat' ? sessionTitle : basePrompt).slice(0, 52);
+        window.dispatchEvent(new CustomEvent('zulora-toast', {
+          detail: {
+            title: 'Task Complete · Response Ready',
+            message: `"${shortLabel}" has finished generating.`
+          }
+        }));
+      }
+      if (isTabHidden || switchedSessionOrTab) {
         sendCompletionNotification({
           sessionId,
           sessionTitle,
-          promptSnippet: basePrompt.slice(0, 60)
+          promptSnippet: basePrompt.slice(0, 60),
+          force: switchedSessionOrTab
         }).catch(err => console.warn('[Notifications] Background push failed:', err));
       }
 
@@ -1924,7 +1947,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       )}
 
       {/* ─── Input Area ─── */}
-      <div className="chat-composer-wrapper relative z-50 shrink-0 border-t border-slate-200/70 bg-white/80 px-2.5 pt-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] backdrop-blur-xl dark:border-slate-800/70 dark:bg-[#070b14]/90 sm:px-4 sm:py-4 sm:pb-4 md:px-6">
+      <div className="chat-composer-wrapper relative z-30 shrink-0 border-t border-slate-200/70 bg-white/85 px-2.5 pt-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] backdrop-blur-xl dark:border-slate-800/70 dark:bg-[#070b14]/90 sm:px-4 sm:py-4 sm:pb-4 md:px-6">
 
         {/* Input Box */}
         <ChatInput

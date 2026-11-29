@@ -387,7 +387,8 @@ export async function POST(req: Request) {
   const hasAttachments = Boolean(body.driveContext) || bodyAttachments.length > 0;
   const effortLevel = String(body.effortLevel || 'medium').toLowerCase();
   const resolved = resolveModelRoute(requestedModel, lastUserPrompt, hasAttachments, effortLevel);
-  const { provider, model: initialModel, isAuto, strictModel, maxTokens, taskType, timeoutMs } = resolved;
+  const { provider: initialProvider, model: initialModel, isAuto, strictModel, maxTokens, taskType, timeoutMs } = resolved;
+  let provider = initialProvider;
   let model = initialModel;
   const effortBudget = resolveEffortTokenBudget(effortLevel, taskType === 'coding' || Boolean(body.coding));
   const wantsStream = body.stream !== false;
@@ -399,7 +400,8 @@ export async function POST(req: Request) {
     isCoding: taskType === 'coding' || taskType === 'video'
   });
   const wantsWebSearch = searchIntent.shouldSearch;
-  if (isAuto && wantsWebSearch && model === 'gemini-3.5-flash-lite') {
+  if (isAuto && wantsWebSearch) {
+    provider = 'gemini';
     model = 'gemini-3.8-flash';
   }
   let searchSources: any[] = Array.isArray((body as any).searchResults) ? (body as any).searchResults : [];
@@ -539,9 +541,18 @@ export async function POST(req: Request) {
         }
       } else if (provider === 'openrouter') {
         const orHeaders = { 'HTTP-Referer': 'https://zulora.in', 'X-Title': 'Zulora AI' };
-        for (const orKey of getRotatedKeys('openrouter', OPENROUTER_KEYS)) {
+        const orModels = [
+          'meta-llama/llama-3.3-70b-instruct',
+          'qwen/qwen-2.5-72b-instruct',
+          'google/gemini-2.0-flash-001',
+          'mistralai/mistral-nemo',
+          'meta-llama/llama-3.3-70b-instruct:free',
+          'meta-llama/llama-4-maverick:free',
+          'google/gemini-2.0-flash-exp:free'
+        ];
+        for (const orModel of orModels) {
           if (streamed) break;
-          for (const orModel of ['meta-llama/llama-3.3-70b-instruct:free', 'meta-llama/llama-4-maverick:free', 'google/gemini-2.0-flash-exp:free', 'meta-llama/llama-3.3-70b-instruct']) {
+          for (const orKey of getRotatedKeys('openrouter', OPENROUTER_KEYS, new Set(), true)) {
             if (streamed) break;
             activeModel = orModel;
             streamed = await streamFromOpenAiCompatible('https://openrouter.ai/api/v1/chat/completions', orKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget, orHeaders);
@@ -620,9 +631,9 @@ export async function POST(req: Request) {
           if (!streamed) {
             activeProvider = 'openrouter';
             const orHeaders = { 'HTTP-Referer': 'https://zulora.in', 'X-Title': 'Zulora AI' };
-            for (const orKey of getRotatedKeys('openrouter', OPENROUTER_KEYS)) {
+            for (const orModel of ['meta-llama/llama-3.3-70b-instruct', 'qwen/qwen-2.5-72b-instruct', 'meta-llama/llama-3.3-70b-instruct:free', 'meta-llama/llama-4-maverick:free']) {
               if (streamed) break;
-              for (const orModel of ['meta-llama/llama-3.3-70b-instruct:free', 'meta-llama/llama-4-maverick:free']) {
+              for (const orKey of getRotatedKeys('openrouter', OPENROUTER_KEYS, new Set(), true)) {
                 if (streamed) break;
                 activeModel = orModel;
                 emit('provider', { provider: 'OpenRouter', model: activeModel });

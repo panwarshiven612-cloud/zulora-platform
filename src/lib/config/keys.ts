@@ -50,13 +50,20 @@ export const WATERFALL_MODELS = {
     fallbacks: ['gemini-3.8-flash', 'gemini-3.5-flash-lite']
   },
   groq: {
-    primary: 'openai/gpt-oss-20b',
-    fallbacks: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b'],
+    primary: 'llama-3.3-70b-versatile',
+    fallbacks: ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.1-8b-instant'],
     endpoint: 'https://api.groq.com/openai/v1/chat/completions'
   },
   openrouter: {
-    primary: 'meta-llama/llama-4-maverick:free',
-    fallbacks: ['meta-llama/llama-4-maverick:free', 'microsoft/phi-4-reasoning:free', 'google/gemini-2.0-flash-exp:free'],
+    primary: 'meta-llama/llama-3.3-70b-instruct',
+    fallbacks: [
+      'meta-llama/llama-3.3-70b-instruct',
+      'qwen/qwen-2.5-72b-instruct',
+      'google/gemini-2.0-flash-001',
+      'mistralai/mistral-nemo',
+      'meta-llama/llama-3.3-70b-instruct:free',
+      'meta-llama/llama-4-maverick:free'
+    ],
     endpoint: 'https://openrouter.ai/api/v1/chat/completions'
   }
 };

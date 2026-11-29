@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { PrismLight as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import markup from 'react-syntax-highlighter/dist/esm/languages/prism/markup';
@@ -105,6 +106,33 @@ export default function CodeArtifactRunner({ code, language = 'html', defaultTab
     </div>
   );
 
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKeyDown = e => { if (e.key === 'Escape') setFullscreen(false); };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [fullscreen]);
+
+  const fullscreenOverlay = fullscreen && typeof document !== 'undefined'
+    ? createPortal(
+      <div role="dialog" aria-modal="true" aria-label="Fullscreen sandbox preview" className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/90 p-2 backdrop-blur-md sm:p-5" onClick={() => setFullscreen(false)}>
+        <div className="flex h-[92dvh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-[#0b1120] shadow-2xl" onClick={e => e.stopPropagation()}>
+          <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-4 py-3 text-sm font-semibold text-slate-200">
+            <span>{filename} · Interactive Sandbox</span>
+            <button type="button" onClick={() => setFullscreen(false)} aria-label="Close fullscreen preview" className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"><X className="h-4 w-4" /></button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto">{preview(true)}</div>
+        </div>
+      </div>,
+      document.body
+    )
+    : null;
+
   return (
     <section className="my-4 overflow-hidden rounded-2xl border border-sky-200/70 bg-white/85 shadow-lg shadow-slate-900/5 backdrop-blur-xl dark:border-slate-700/70 dark:bg-slate-950/85">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-2.5 py-2 dark:border-slate-800 sm:px-3">
@@ -159,17 +187,7 @@ export default function CodeArtifactRunner({ code, language = 'html', defaultTab
         <span>{filename}</span><span>Interactive Sandbox</span>
       </div>
 
-      {fullscreen && (
-        <div role="dialog" aria-modal="true" aria-label="Fullscreen sandbox preview" className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/90 p-3 backdrop-blur-md sm:p-6">
-          <div className="flex h-full w-full max-w-7xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-[#0b1120] shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3 text-sm font-semibold text-slate-200">
-              <span>{filename} · Interactive Sandbox</span>
-              <button type="button" onClick={() => setFullscreen(false)} aria-label="Close fullscreen preview" className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"><X className="h-4 w-4" /></button>
-            </div>
-            <div className="min-h-0 flex-1">{preview(true)}</div>
-          </div>
-        </div>
-      )}
+      {fullscreenOverlay}
     </section>
   );
 }
