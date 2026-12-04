@@ -116,6 +116,9 @@ export const apiKeyPool = {
     const candidates = keys.map((key, index) => ({ key, index }))
       .filter(({ key, index }) => key && (includeCooling || (failures[provider].get(index)?.until || 0) <= now))
       .sort((a, b) => ((a.index - start + keys.length) % keys.length) - ((b.index - start + keys.length) % keys.length));
+    if (!candidates.length) {
+      console.warn(`[apiKeyPool] No available keys for provider '${provider}' — check environment variables.`);
+    }
     if (preferBest) candidates.sort((a, b) => {
       const score = ({ index }) => {
         const state = performance[provider].get(index);

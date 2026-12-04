@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Globe, ChevronDown, ArrowUpRight, Image as ImageIcon, ExternalLink, X } from 'lucide-react';
 
 export interface GroundingSource {
@@ -51,6 +52,15 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
   const [isOpen, setIsOpen] = useState(defaultOpen);
   const [lightboxImage, setLightboxImage] = useState<WebImageItem | null>(null);
   const [brokenImages, setBrokenImages] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxImage(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxImage]);
 
   const validSources = (Array.isArray(sources) ? sources : [])
     .filter(s => s && isSafeHttpUrl(typeof s === 'string' ? s : s.url || ''));
@@ -208,13 +218,13 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
         </div>
       )}
 
-      {/* Lightbox Modal for Web Image Preview */}
-      {lightboxImage && (
+      {/* Lightbox Modal for Web Image Preview (portal prevents header/composer overlap) */}
+      {lightboxImage && typeof document !== 'undefined' && createPortal(
         <div
           role="dialog"
           aria-modal="true"
           onClick={() => setLightboxImage(null)}
-          className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-md"
+          className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-md"
         >
           <div
             onClick={e => e.stopPropagation()}
@@ -252,7 +262,8 @@ export const SourcesDrawer: React.FC<SourcesDrawerProps> = ({
               />
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

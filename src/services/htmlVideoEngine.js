@@ -244,13 +244,13 @@ Return only the corrected self-contained HTML file.`;
     for (const key of GEMINI_KEYS) {
       if (!key) continue;
       try {
-        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=${key}`, {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${key}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             system_instruction: { parts: [{ text: HTML_TEMPLATE_SYSTEM }] },
             contents: [{ role: 'user', parts: [{ text: repairPrompt }] }],
-            generationConfig: { temperature: 0.2, maxOutputTokens: 8192 }
+            generationConfig: { temperature: 0.2, maxOutputTokens: 32768 }
           })
         });
         if (!res.ok) continue;
@@ -304,13 +304,13 @@ Modify only what was requested. Return ONLY the updated JSON storyboard:`;
   for (const key of GEMINI_KEYS) {
     if (!key) continue;
     try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=${key}`, {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${key}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           system_instruction: { parts: [{ text: INCREMENTAL_EDIT_SYSTEM }] },
           contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: { temperature: 0.3, maxOutputTokens: 4096, responseMimeType: 'application/json' }
+          generationConfig: { temperature: 0.3, maxOutputTokens: 16384, responseMimeType: 'application/json' }
         })
       });
       if (!res.ok) continue;

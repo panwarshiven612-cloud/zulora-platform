@@ -108,7 +108,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     el.style.height = `${nextHeight}px`;
   }, [activePrompt]);
 
-  // Dynamic Viewport Height (dvh) & mobile keyboard slide-above handler
+  // Dynamic Viewport Height (dvh) & mobile keyboard slide-above handler.
+  // Guard against pinch-zoom (vv.scale > 1.04) so zooming never pushes the composer over content.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     let rafId: number | null = null;
@@ -117,11 +118,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       rafId = requestAnimationFrame(() => {
         rafId = null;
         const vv = window.visualViewport;
-        const height = vv ? vv.height : window.innerHeight;
+        const isZoomed = Boolean(vv && typeof vv.scale === 'number' && vv.scale > 1.04);
+        const height = isZoomed ? window.innerHeight : (vv ? vv.height : window.innerHeight);
         document.documentElement.style.setProperty('--dvh', `${height * 0.01}px`);
-        const offset = vv
+        const rawOffset = vv && !isZoomed
           ? Math.max(0, window.innerHeight - (vv.height + (vv.offsetTop || 0)))
           : 0;
+        const offset = rawOffset > 90 ? rawOffset : 0;
         document.documentElement.style.setProperty('--keyboard-offset', `${offset}px`);
       });
     };

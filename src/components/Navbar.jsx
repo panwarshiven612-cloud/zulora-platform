@@ -3,9 +3,10 @@ import {
   Sparkles, MessageSquare, Image as ImageIcon, Film,
   Sun, Moon, LogOut, ChevronDown, Menu, Zap, BarChart3,
   User, Crown, Settings, Clock, Shield,
-  Code2, Plus, Radio, Mic, FolderOpen
+  Code2, Plus, Radio, Mic, FolderOpen, Loader2, CheckCircle2
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { backgroundTaskManager } from '../services/backgroundTaskManager';
 
 const LOGO_URL = 'https://i.postimg.cc/wxXPzmkp/file-00000000a3608208b2ebb7552f63ec28.png';
 const ADMIN_EMAILS = ['panwarshiven612@gmail.com', 'zulora.help@gmail.com'];
@@ -26,7 +27,18 @@ const Navbar = ({ activeTab, setActiveTab, onOpenMobileSidebar, onOpenSettings, 
   const isAdmin = Boolean(currentUser?.email && ADMIN_EMAILS.includes(currentUser.email));
 
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [bgTasks, setBgTasks] = useState(() => backgroundTaskManager.getTasks());
   const profileRef = useRef(null);
+
+  useEffect(() => {
+    const unsubscribe = backgroundTaskManager.subscribe(tasks => {
+      setBgTasks(Array.isArray(tasks) ? [...tasks] : []);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const runningTasks = bgTasks.filter(t => t.status === 'running');
+  const recentCompletedTasks = bgTasks.filter(t => t.status === 'completed' && Date.now() - (t.completedAt || 0) < 30_000);
 
   useEffect(() => {
     const handler = (e) => {
@@ -121,6 +133,29 @@ const Navbar = ({ activeTab, setActiveTab, onOpenMobileSidebar, onOpenSettings, 
           )}
 
           
+
+          {/* Background Task Live Status Pill */}
+          {runningTasks.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setActiveTab?.('chat')}
+              title={runningTasks.map(t => t.label).join(', ')}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-sky-600 dark:text-sky-300 bg-sky-50/90 dark:bg-sky-950/60 border border-sky-200/80 dark:border-sky-800/60 shadow-xs"
+            >
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-500" />
+              <span className="hidden md:inline">{runningTasks.length} running</span>
+            </button>
+          ) : recentCompletedTasks.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setActiveTab?.('chat')}
+              title={`${recentCompletedTasks[0].label} completed`}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-emerald-600 dark:text-emerald-300 bg-emerald-50/90 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800/60 shadow-xs animate-fade-slide"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+              <span className="hidden md:inline">Task ready</span>
+            </button>
+          )}
 
           {/* Usage */}
           {!guestMode && <button
