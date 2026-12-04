@@ -262,8 +262,8 @@ export function resolveModelRoute(
   // 2. Smart Auto Waterfall
   const taskType = classifyTaskType(prompt, hasAttachments);
 
-  // Vision, Coding, 3D/Games, Motion/Video, Research, General complex, or High Effort -> Gemini 3.8 Flash (65k tokens)
-  if (taskType === 'vision' || taskType === 'coding' || taskType === 'video' || taskType === 'research' || taskType === 'general' || highEffort) {
+  // Vision, Coding, 3D/Games, Motion/Video, Research, or High Effort -> Gemini 3.8 Flash (65k tokens)
+  if (taskType === 'vision' || taskType === 'coding' || taskType === 'video' || taskType === 'research' || highEffort) {
     return {
       provider: 'gemini',
       model: 'gemini-3.8-flash',
@@ -275,14 +275,26 @@ export function resolveModelRoute(
     };
   }
 
-  // Pure casual / short simple queries -> Fast Gemini 3.5 Flash Lite
+  // Fast / Standard Auto Queries -> Groq LPU or Gemini 3.5 Flash Lite
+  if (taskType === 'simple') {
+    return {
+      provider: 'groq',
+      model: 'llama-3.3-70b-versatile',
+      isAuto: true,
+      strictModel: false,
+      maxTokens: 16_384,
+      taskType: 'simple',
+      timeoutMs: LATENCY_TIMEOUT_MS
+    };
+  }
+
   return {
     provider: 'gemini',
     model: 'gemini-3.5-flash-lite',
     isAuto: true,
     strictModel: false,
     maxTokens: 16_384,
-    taskType: 'simple',
+    taskType: 'general',
     timeoutMs: LATENCY_TIMEOUT_MS
   };
 }

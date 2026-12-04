@@ -706,12 +706,14 @@ async function tryOpenAiProvider(provider, messages, options = {}) {
     openrouter: {
       url: 'https://openrouter.ai/api/v1/chat/completions',
       models: [
+        options.model || 'meta-llama/llama-3.3-70b-instruct',
+        'meta-llama/llama-3.3-70b-instruct',
+        'qwen/qwen-2.5-72b-instruct',
+        'google/gemini-2.0-flash-001',
+        'mistralai/mistral-nemo',
         'meta-llama/llama-3.3-70b-instruct:free',
-        'meta-llama/llama-4-maverick:free',
-        'google/gemini-2.0-flash-exp:free',
-        'qwen/qwen-2.5-72b-instruct:free',
-        'meta-llama/llama-3.3-70b-instruct'
-      ],
+        'meta-llama/llama-4-maverick:free'
+      ].filter((m, idx, arr) => arr.indexOf(m) === idx),
       label: 'OpenRouter',
       extraHeaders: { 'HTTP-Referer': 'https://zulora.in', 'X-Title': 'Zulora AI' }
     }
@@ -1150,12 +1152,13 @@ async function generateChat(body, streamOptions = {}) {
 
   const strictModel = requestedPreference !== 'auto';
   const preference = requestedPreference === 'auto'
-    ? 'gemini-3.8-flash'
+    ? (isHeavyTask || vision || wantsWebSearch ? 'gemini-3.8-flash' : 'gemini-3.5-flash-lite')
     : requestedPreference;
   const isDirectGemini = String(preference).startsWith('gemini-');
   const geminiModel = isDirectGemini
     ? preference
-    : requestedPreference === 'gemini' ? 'gemini-3.8-flash'
+    : (requestedPreference === 'gemini' || requestedPreference === 'auto')
+      ? (isHeavyTask || vision || wantsWebSearch ? 'gemini-3.8-flash' : 'gemini-3.5-flash-lite')
       : 'gemini-3.8-flash';
   const groqModel = 'llama-3.3-70b-versatile';
 

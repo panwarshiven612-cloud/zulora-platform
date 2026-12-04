@@ -3,7 +3,8 @@ const namesFor = name => name.startsWith('VITE_') ? [name] : [name, `VITE_${name
 export function readServerEnv(name, { allowViteAlias = false } = {}) {
   const names = allowViteAlias ? namesFor(name) : [name];
   for (const candidate of names) {
-    const value = String(process.env[candidate] || '').trim();
+    const raw = String(process.env[candidate] || '').trim();
+    const value = raw.replace(/^(['"])(.*)\1$/, '$2').trim();
     if (value) return value;
   }
   return '';

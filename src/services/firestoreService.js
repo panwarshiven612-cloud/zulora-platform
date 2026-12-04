@@ -13,7 +13,8 @@ import {
   addDoc,
   deleteDoc,
   serverTimestamp,
-  runTransaction
+  runTransaction,
+  onSnapshot
 } from 'firebase/firestore';
 import { db, storage } from './firebase';
 import { ref, uploadBytes, uploadString, getDownloadURL } from 'firebase/storage';
@@ -57,9 +58,21 @@ const TOKEN_LIMITS = { free: 70_000, pro: 200_000, ultra: 8_000_000 };
 
 // LocalStorage fallback prefix
 const STORAGE_PREFIX = 'zulora_store_';
-const MAX_HISTORY_ITEMS = 15;
+const MAX_HISTORY_ITEMS = 50;
 const PROFILE_CACHE_TTL_MS = 60 * 1000;
 const firestoreWriteTimers = new Map();
+
+function stripUndefinedDeep(value) {
+  if (Array.isArray(value)) return value.filter(v => v !== undefined).map(stripUndefinedDeep);
+  if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== undefined) out[k] = stripUndefinedDeep(v);
+    }
+    return out;
+  }
+  return value;
+}
 const AI_BRAIN_STORAGE_KEY = 'zulora_user_memory';
 const VAULT_STORAGE_PREFIX = 'zulora_user_vault_';
 const USER_HISTORY_STORAGE_KEY = 'zulora_user_history';
@@ -225,7 +238,6 @@ export const firestoreService = {
     if (!uid) return [];
     const key = `zulora_studio_projects_${uid}`;
     const local = readLocalList(key);
-    if (local.length || hasLocalCache(key)) return newestFirst(local);
     try {
       const snapshot = await getDocs(query(collection(db, 'users', uid, 'studio_projects'), orderBy('updatedAt', 'desc'), limit(MAX_HISTORY_ITEMS)));
       const legacySnapshot = snapshot.empty
@@ -313,7 +325,6 @@ export const firestoreService = {
     if (!uid) return [];
     const key = `zulora_code_projects_${uid}`;
     const local = readLocalList(key);
-    if (local.length || hasLocalCache(key)) return newestFirst(local);
     try {
       const codeSnapshot = await getDocs(query(collection(db, 'users', uid, 'code_projects'), orderBy('updatedAt', 'desc'), limit(MAX_HISTORY_ITEMS)));
       const studioSnapshot = codeSnapshot.empty
@@ -467,20 +478,7 @@ export const firestoreService = {
   async getUserHistory(uid, maxItems = MAX_HISTORY_ITEMS) {
     if (!uid) return [];
     const cappedLimit = Math.max(1, Math.min(MAX_HISTORY_ITEMS, Number(maxItems) || MAX_HISTORY_ITEMS));
-    const sessionCache = readSessionUserHistory(uid);
-    if (sessionCache) return sessionCache.slice(0, cappedLimit);
     const local = readUserHistory(uid);
-    let historyCacheExists = false;
-    try {
-      const parsed = JSON.parse(localStorage.getItem(USER_HISTORY_STORAGE_KEY) || '{}');
-      historyCacheExists = Array.isArray(parsed) || Object.prototype.hasOwnProperty.call(parsed, uid);
-    } catch { /* fetch history when the cache is malformed */ }
-    if (local.length || historyCacheExists) {
-      const orderedLocal = local.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
-      const history = orderedLocal.slice(0, cappedLimit);
-      writeSessionUserHistory(uid, orderedLocal);
-      return history;
-    }
     try {
       const activityRef = collection(db, 'users', uid, 'search_vault');
       const snapshot = await getDocs(query(activityRef, orderBy('createdAt', 'desc'), limit(MAX_HISTORY_ITEMS)));
@@ -1091,11 +1089,23 @@ export const firestoreService = {
     }
 
     const localSession = readLocalList(localKey).find(session => session.id === chatId) || {};
-    const payload = { ...localSession, ...sessionData, id: chatId, updatedAt: now };
+    const payload = stripUndefinedDeep({ ...localSession, ...sessionData, id: chatId, updatedAt: now });
     const title = payload.title && payload.title !== 'Untitled Chat'
       ? payload.title
       : deriveChatTitle(payload.messages?.find(message => message.role === 'user')?.displayContent || payload.messages?.find(message => message.role === 'user')?.content);
-    debounceFirestoreWrite(`chat:${uid}:${chatId}`, () => setDoc(doc(db, 'users', uid, 'chats', chatId), { ...payload, title }, { merge: true }));
+    const cleanDoc = stripUndefinedDeep({ ...payload, title });
+    const writeKey = `chat:${uid}:${chatId}`;
+    const isStreamingSnapshot = sessionData?.generationState === 'generating' || sessionData?.pending === true;
+    if (isStreamingSnapshot) {
+      debounceFirestoreWrite(writeKey, () => setDoc(doc(db, 'users', uid, 'chats', chatId), cleanDoc, { merge: true }));
+    } else if (uid) {
+      cancelDebouncedFirestoreWrite(writeKey);
+      try {
+        await setDoc(doc(db, 'users', uid, 'chats', chatId), cleanDoc, { merge: true });
+      } catch (err) {
+        console.warn('Firestore saveChatSession immediate write fallback:', err.message);
+      }
+    }
   },
 
   async logChatMessage(uid, entry) {
@@ -1129,7 +1139,6 @@ export const firestoreService = {
   async getChatSessions(uid) {
     const localKey = `${STORAGE_PREFIX}chats_${uid}`;
     const localSessions = readLocalList(localKey).map(normalizeChatSession);
-    if (localSessions.length || hasLocalCache(localKey)) return newestFirst(localSessions);
 
     try {
       const chatsRef = collection(db, 'users', uid, 'chats');
@@ -1159,22 +1168,79 @@ export const firestoreService = {
     return localSessions.sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
   },
 
+  listenChatSessions(uid, callback) {
+    if (!uid || typeof callback !== 'function') return () => {};
+    try {
+      const chatsRef = collection(db, 'users', uid, 'chats');
+      const q = query(chatsRef, orderBy('updatedAt', 'desc'), limit(MAX_HISTORY_ITEMS));
+      return onSnapshot(q, (snapshot) => {
+        const localKey = `${STORAGE_PREFIX}chats_${uid}`;
+        const remoteSessions = snapshot.docs.map(docSnap => normalizeChatSession({ id: docSnap.id, ...docSnap.data() }));
+        const now = Date.now();
+        const localSessions = readLocalList(localKey).map(normalizeChatSession);
+        const merged = new Map();
+        remoteSessions.forEach(s => merged.set(s.id, s));
+        localSessions.forEach(s => {
+          const remote = merged.get(s.id);
+          if (remote) {
+            if (Number(s.updatedAt || 0) > Number(remote.updatedAt || 0) && (s.pending || now - Number(s.updatedAt || 0) < 30_000)) {
+              merged.set(s.id, { ...remote, ...s });
+            }
+          } else if (s.pending || now - Number(s.updatedAt || 0) < 30_000) {
+            merged.set(s.id, s);
+          }
+        });
+        const sessions = newestFirst([...merged.values()]);
+        try { localStorage.setItem(localKey, JSON.stringify(sessions)); } catch { /* quota */ }
+        callback(sessions);
+      }, (err) => {
+        console.warn('[firestoreService] listenChatSessions error:', err.message);
+        const localKey = `${STORAGE_PREFIX}chats_${uid}`;
+        callback(newestFirst(readLocalList(localKey).map(normalizeChatSession)));
+      });
+    } catch (err) {
+      console.warn('[firestoreService] listenChatSessions setup error:', err.message);
+      return () => {};
+    }
+  },
+
+  listenChatSession(uid, chatId, callback) {
+    if (!uid || !chatId || typeof callback !== 'function') return () => {};
+    try {
+      return onSnapshot(doc(db, 'users', uid, 'chats', chatId), (snapshot) => {
+        if (!snapshot.exists()) return;
+        const normalized = normalizeChatSession({ id: snapshot.id, ...snapshot.data() });
+        const localKey = `${STORAGE_PREFIX}chats_${uid}`;
+        const localList = readLocalList(localKey);
+        const cached = localList.find(item => item.id === chatId);
+        if (!cached || Number(normalized.updatedAt) >= Number(cached.updatedAt || 0)) {
+          try {
+            localStorage.setItem(localKey, JSON.stringify(newestFirst([normalized, ...localList.filter(item => item.id !== chatId)])));
+          } catch { /* quota */ }
+          callback(normalized);
+        }
+      }, (err) => console.warn('[firestoreService] listenChatSession error:', err.message));
+    } catch {
+      return () => {};
+    }
+  },
+
   async getChatSession(uid, chatId) {
     const localKey = `${STORAGE_PREFIX}chats_${uid}`;
-    const cached = readLocalList(localKey).find(session => session.id === chatId) || null;
-    if (cached) return normalizeChatSession(cached);
+    const cachedRaw = readLocalList(localKey).find(session => session.id === chatId) || null;
+    const cached = cachedRaw ? normalizeChatSession(cachedRaw) : null;
     try {
       const snapshot = await getDoc(doc(db, 'users', uid, 'chats', chatId));
       if (snapshot.exists()) {
         const rawSession = { id: snapshot.id, ...snapshot.data() };
-        const session = normalizeChatSession(rawSession);
-        if (session.title !== rawSession.title) {
-          debounceFirestoreWrite(`chat:${uid}:${chatId}`, () => setDoc(doc(db, 'users', uid, 'chats', chatId), { title: session.title }, { merge: true }));
+        const remote = normalizeChatSession(rawSession);
+        if (remote.title !== rawSession.title) {
+          debounceFirestoreWrite(`chat:${uid}:${chatId}`, () => setDoc(doc(db, 'users', uid, 'chats', chatId), { title: remote.title }, { merge: true }));
         }
+        const resolved = cached && Number(cached.updatedAt) > Number(remote.updatedAt) ? cached : remote;
         const sessions = readLocalList(localKey).filter(item => item.id !== chatId);
-        sessions.unshift(session);
-        localStorage.setItem(localKey, JSON.stringify(newestFirst([session, ...sessions])));
-        return session;
+        try { localStorage.setItem(localKey, JSON.stringify(newestFirst([resolved, ...sessions]))); } catch { /* quota */ }
+        return resolved;
       }
     } catch (err) {
       console.warn('Firestore getChatSession fallback:', err.message);

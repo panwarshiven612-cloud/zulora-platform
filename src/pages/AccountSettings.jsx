@@ -1,8 +1,9 @@
 ﻿import React, { useEffect, useState } from 'react';
 import {
   User, Mail, Shield, Trash2, AlertTriangle, CheckCircle2,
-  ChevronLeft, Crown, BarChart3, Lock, Download, X, Phone, Save,
+  ChevronLeft, Crown, BarChart3, Lock, Download, X, Phone, Save, Brain, Plus,
 } from 'lucide-react';
+import { getUserMemories, saveUserMemory, deleteUserMemory } from '../lib/ai/memory';
 import { useAuth } from '../context/AuthContext';
 import { doc, deleteDoc, collection, getDocs, query, limit, startAfter, setDoc, getDoc } from 'firebase/firestore';
 import { deleteUser } from 'firebase/auth';
@@ -185,6 +186,36 @@ export const AccountSettings = ({ onClose }) => {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [deleteSuccess, setDeleteSuccess] = useState(false);
+  const [memories, setMemories] = useState([]);
+  const [memoriesLoading, setMemoriesLoading] = useState(false);
+  const [newMemoryText, setNewMemoryText] = useState('');
+
+  useEffect(() => {
+    if (!currentUser?.uid) return undefined;
+    let active = true;
+    setMemoriesLoading(true);
+    getUserMemories(currentUser.uid, 30)
+      .then(list => { if (active) setMemories(list); })
+      .catch(() => {})
+      .finally(() => { if (active) setMemoriesLoading(false); });
+    return () => { active = false; };
+  }, [currentUser?.uid]);
+
+  const handleAddMemory = async e => {
+    e.preventDefault();
+    if (!currentUser?.uid || !newMemoryText.trim()) return;
+    const saved = await saveUserMemory(currentUser.uid, newMemoryText.trim(), 'user_note');
+    if (saved) {
+      setMemories(prev => [saved, ...prev]);
+      setNewMemoryText('');
+    }
+  };
+
+  const handleRemoveMemory = async id => {
+    if (!currentUser?.uid || !id) return;
+    const ok = await deleteUserMemory(currentUser.uid, id);
+    if (ok) setMemories(prev => prev.filter(item => item.id !== id));
+  };
 
   const tierLabel =
     tier === 'ultra' ? 'Ultra Pro Max' :
@@ -207,7 +238,7 @@ export const AccountSettings = ({ onClose }) => {
       }
 
       // Remove all account-owned Firestore subcollections used by the app.
-      for (const name of ['sessions', 'chats', 'vault', 'search_vault', 'projects', 'studio_projects', 'code_projects', 'connectors']) {
+      for (const name of ['sessions', 'chats', 'vault', 'search_vault', 'memories', 'memory_facts', 'reminders', 'projects', 'studio_projects', 'code_projects', 'connectors']) {
         await deleteCollectionInBatches(collection(db, 'users', uid, name));
       }
 
@@ -377,6 +408,58 @@ export const AccountSettings = ({ onClose }) => {
                 ))}
               </select>
               {tier === 'free' && <p className="mt-2 text-[10px] text-slate-500 dark:text-slate-400">Upgrade to Pro for two additional studio voices.</p>}
+            </section>
+
+            {/* Saved Long-Term Memories (Firestore users/{uid}/memories) */}
+            <section className="rounded-xl border border-violet-200/70 bg-violet-50/40 p-4 dark:border-violet-900/50 dark:bg-violet-950/20">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="flex items-center gap-2">
+                  <Brain className="w-4 h-4 text-violet-500" />
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">Saved Memories</h3>
+                </div>
+                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">{memories.length} stored</span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+                Preferences and project facts remembered across desktop and mobile sessions. Delete any item anytime.
+              </p>
+              <form onSubmit={handleAddMemory} className="flex gap-2 mb-3">
+                <input
+                  type="text"
+                  value={newMemoryText}
+                  onChange={e => setNewMemoryText(e.target.value)}
+                  placeholder="Add a project fact or preference..."
+                  className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 outline-none focus:border-violet-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                />
+                <button
+                  type="submit"
+                  disabled={!newMemoryText.trim()}
+                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-violet-500 hover:bg-violet-600 disabled:opacity-40 text-white text-xs font-bold transition"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Save
+                </button>
+              </form>
+              {memoriesLoading ? (
+                <p className="text-xs text-slate-400">Loading saved memories...</p>
+              ) : memories.length === 0 ? (
+                <p className="text-xs text-slate-400">No saved memories yet.</p>
+              ) : (
+                <ul className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                  {memories.map(mem => (
+                    <li key={mem.id} className="flex items-start justify-between gap-2 rounded-lg border border-slate-200/70 bg-white/80 px-3 py-2 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300">
+                      <span className="leading-relaxed break-words flex-1">{mem.text}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveMemory(mem.id)}
+                        title="Delete memory"
+                        aria-label="Delete memory"
+                        className="p-1 text-slate-400 hover:text-red-500 shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </section>
 
             {/* Data Info Section */}

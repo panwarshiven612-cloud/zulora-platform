@@ -71,22 +71,16 @@ export const Sidebar = ({
     return () => { active = false; window.clearInterval(interval); };
   }, [currentUser]);
 
-  // Load chat sessions from Firestore / LocalStorage
-  const loadSessions = async () => {
-    if (!currentUser?.uid) return;
-    try {
-      const list = await firestoreService.getChatSessions(currentUser.uid);
-      setSessions(Array.isArray(list) ? list.filter(session => session && typeof session === 'object') : []);
-    } catch (error) {
-      console.warn('Could not load chat sessions; showing an empty list:', error);
-      setSessions([]);
-    }
-  };
-
+  // Real-time cross-device chat session sync via Firestore onSnapshot
   useEffect(() => {
-    loadSessions();
-    const interval = setInterval(loadSessions, 5000);
-    return () => clearInterval(interval);
+    if (!currentUser?.uid) {
+      setSessions([]);
+      return;
+    }
+    const unsubscribe = firestoreService.listenChatSessions(currentUser.uid, (list) => {
+      setSessions(Array.isArray(list) ? list.filter(s => s && typeof s === 'object') : []);
+    });
+    return () => unsubscribe();
   }, [currentUser?.uid]);
 
   // Credit balance reset uses the earliest active event in the rolling four-hour window.
@@ -140,7 +134,6 @@ export const Sidebar = ({
       const activeSession = sessions.find(session => session.id === sessionId);
       if (activeSession) onUpdateSession?.({ ...activeSession, title });
       setEditingId(null);
-      await loadSessions();
     } catch (error) {
       console.warn('Could not rename chat session:', error);
     }
@@ -155,7 +148,6 @@ export const Sidebar = ({
         if (currentChatId === sessionId) {
           onNewChat?.();
         }
-        await loadSessions();
       }
     } catch (error) {
       console.warn('Could not delete chat session:', error);

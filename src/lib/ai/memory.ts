@@ -11,8 +11,15 @@
  * - Automatically indexes conversation summaries and key user facts back into Firestore.
  */
 
-import { doc, getDoc, setDoc, updateDoc, collection, addDoc, query, orderBy, limit, getDocs } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, addDoc, query, orderBy, limit, getDocs } from 'firebase/firestore';
 import { db } from '../../services/firebase';
+
+export interface StoredMemoryItem {
+  id: string;
+  text: string;
+  category: string;
+  createdAt: number;
+}
 
 export interface AiBrainData {
   talkStyle?: string;
@@ -184,6 +191,60 @@ export function compilePersonalContextPrompt(
 /**
  * Retrieves the compiled personal memory context for a given user ID
  */
+export async function getUserMemories(userId: string, maxItems = 30): Promise<StoredMemoryItem[]> {
+  if (!userId || userId === 'guest') return [];
+  try {
+    const q = query(
+      collection(db, 'users', userId, 'memories'),
+      orderBy('createdAt', 'desc'),
+      limit(maxItems)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map(d => {
+      const data = d.data() || {};
+      return {
+        id: d.id,
+        text: String(data.text || data.fact || '').trim(),
+        category: String(data.category || 'preference'),
+        createdAt: Number(data.createdAt) || 0
+      };
+    }).filter(item => item.text);
+  } catch (err) {
+    console.warn('[Memory] Failed to read users/{uid}/memories:', err);
+    return [];
+  }
+}
+
+export async function saveUserMemory(userId: string, text: string, category = 'preference'): Promise<StoredMemoryItem | null> {
+  const clean = String(text || '').trim().slice(0, 1200);
+  if (!userId || userId === 'guest' || clean.length < 4) return null;
+  try {
+    const createdAt = Date.now();
+    const docRef = await addDoc(collection(db, 'users', userId, 'memories'), {
+      text: clean,
+      category,
+      createdAt
+    });
+    MEMORY_CACHE.delete(userId);
+    return { id: docRef.id, text: clean, category, createdAt };
+  } catch (err) {
+    console.warn('[Memory] Failed to save user memory:', err);
+    return null;
+  }
+}
+
+export async function deleteUserMemory(userId: string, memoryId: string): Promise<boolean> {
+  if (!userId || userId === 'guest' || !memoryId) return false;
+  try {
+    await deleteDoc(doc(db, 'users', userId, 'memories', memoryId));
+    MEMORY_CACHE.delete(userId);
+    return true;
+  } catch (err) {
+    console.warn('[Memory] Failed to delete user memory:', err);
+    return false;
+  }
+}
+
 export async function getUserPersonalContext(userId: string): Promise<string> {
   if (!userId) return '';
 
@@ -192,12 +253,14 @@ export async function getUserPersonalContext(userId: string): Promise<string> {
     return cached.data.compiledContextPrompt;
   }
 
-  const [brain, vault, facts, documents] = await Promise.all([
+  const [brain, vault, legacyFacts, explicitMemories, documents] = await Promise.all([
     getAiBrain(userId),
     getUserVault(userId),
     getRecentMemoryFacts(userId, 5),
+    getUserMemories(userId, 12),
     getUserVaultDocuments(userId, 5)
   ]);
+  const facts = [...new Set([...explicitMemories.map(m => m.text), ...legacyFacts])].slice(0, 15);
 
   const compiledContextPrompt = compilePersonalContextPrompt(brain, vault, facts, documents);
   MEMORY_CACHE.set(userId, {
@@ -214,11 +277,11 @@ export async function getUserPersonalContext(userId: string): Promise<string> {
 export async function indexUserFact(userId: string, factText: string, category = 'conversation'): Promise<void> {
   if (!userId || !factText || factText.trim().length < 5) return;
   try {
-    await addDoc(collection(db, 'users', userId, 'memory_facts'), {
-      fact: factText.trim(),
-      category,
-      timestamp: Date.now()
-    });
+    const clean = factText.trim();
+    await Promise.all([
+      addDoc(collection(db, 'users', userId, 'memories'), { text: clean, category, createdAt: Date.now() }),
+      addDoc(collection(db, 'users', userId, 'memory_facts'), { fact: clean, category, timestamp: Date.now() })
+    ]);
     // Invalidate memory cache so next retrieval includes updated facts
     MEMORY_CACHE.delete(userId);
   } catch (err) {

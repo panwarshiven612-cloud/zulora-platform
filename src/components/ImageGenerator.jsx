@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   Sparkles, 
   Download, 
@@ -483,9 +484,9 @@ export const ImageGenerator = () => {
       </div>
 
       {/* Lightbox Modal */}
-      {lightboxImage && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-xl animate-fade-in">
-          <div className="relative max-w-4xl w-full rounded-3xl overflow-hidden glass-dark border border-slate-800 shadow-2xl p-4 sm:p-6 space-y-4">
+      {lightboxImage && typeof document !== 'undefined' && createPortal(
+        <div role="dialog" aria-modal="true" onClick={() => setLightboxImage(null)} className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-xl animate-fade-in">
+          <div onClick={e => e.stopPropagation()} className="relative max-w-4xl w-full rounded-3xl overflow-hidden glass-dark border border-slate-800 shadow-2xl p-4 sm:p-6 space-y-4">
             
             {/* Lightbox Header */}
             <div className="flex items-center justify-between">
@@ -536,7 +537,8 @@ export const ImageGenerator = () => {
             </div>
 
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
     </div>

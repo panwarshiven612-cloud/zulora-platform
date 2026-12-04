@@ -236,7 +236,7 @@ export async function requestVoiceOptions(currentUser) {
   } catch { return null; }
 }
 
-/** Requests chat output as authenticated server-sent events and forwards each token to the UI. */
+/** Requests chat output as authenticated server-sent events with transient network & stream-drop recovery. */
 export async function requestGenerationStream(payload, currentUser, onToken, onReset, onProvider, signal, guest = false) {
   let token = '';
   const isGuest = guest || !currentUser?.uid;
@@ -245,78 +245,127 @@ export async function requestGenerationStream(payload, currentUser, onToken, onR
     catch { token = ''; }
   }
 
-  let response;
-  try {
-    response = await fetch('/api/ai', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify({ action: isGuest ? 'guest-chat-stream' : 'chat-stream', ...payload }),
-      signal
-    });
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    return null;
-  }
+  const runAttempt = async (attemptPayload, canResetOnRetry = true) => {
+    let response = null;
+    const retryDelays = [450, 1000];
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+      if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
+      try {
+        response = await fetch('/api/ai', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify({ action: isGuest ? 'guest-chat-stream' : 'chat-stream', ...attemptPayload }),
+          signal
+        });
+        break;
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') throw error;
+        if (attempt < retryDelays.length) {
+          await new Promise(resolve => window.setTimeout(resolve, retryDelays[attempt]));
+          continue;
+        }
+        return null;
+      }
+    }
+    if (!response) return null;
 
-  const contentType = response.headers.get('content-type') || '';
-  if (response.status === 404) return null;
-  if (!response.ok && !contentType.includes('text/event-stream')) {
-    const data = await response.json().catch(() => ({}));
-    throw new GenerationApiError(data.error || `Generation request failed (HTTP ${response.status}).`, response.status, data);
-  }
-  if (!contentType.includes('text/event-stream') || !response.body) {
-    if (!response.ok) {
+    const contentType = response.headers.get('content-type') || '';
+    if (response.status === 404) return null;
+    if (!response.ok && !contentType.includes('text/event-stream')) {
       const data = await response.json().catch(() => ({}));
       throw new GenerationApiError(data.error || `Generation request failed (HTTP ${response.status}).`, response.status, data);
     }
+    if (!contentType.includes('text/event-stream') || !response.body) {
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new GenerationApiError(data.error || `Generation request failed (HTTP ${response.status}).`, response.status, data);
+      }
+      return null;
+    }
+
+    const headerProvider = response.headers.get('x-ai-provider');
+    const headerModel = response.headers.get('x-ai-model');
+    if (headerProvider || headerModel) onProvider?.({ provider: headerProvider || '', model: headerModel || '' });
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalResult = null;
+    let accumulatedText = '';
+    let lastRoute = { provider: headerProvider || '', model: headerModel || '' };
+    const consumeFrame = frame => {
+      const lines = frame.split(/\r?\n/);
+      const event = lines.find(line => line.startsWith('event:'))?.slice(6).trim() || 'message';
+      const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('\n');
+      if (!data) return;
+      let value;
+      try { value = JSON.parse(data); } catch { value = { token: data }; }
+      if (event === 'token') {
+        const tokenValue = String(value.token || '');
+        if (tokenValue) accumulatedText += tokenValue;
+        onToken?.(tokenValue);
+      }
+      if (event === 'reset' && canResetOnRetry) {
+        accumulatedText = '';
+        onReset?.();
+      }
+      if (event === 'provider') {
+        lastRoute = { provider: value.provider || lastRoute.provider, model: value.model || lastRoute.model };
+        onProvider?.(value);
+      }
+      if (event === 'done') finalResult = value;
+      if (event === 'error') throw new GenerationApiError(value.error || 'The streamed response failed.', value.status || 502, value);
+    };
+
+    let streamReadError = null;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+        const frames = buffer.split(/\r?\n\r?\n/);
+        buffer = frames.pop() || '';
+        frames.forEach(consumeFrame);
+        if (done) break;
+      }
+      if (buffer.trim()) consumeFrame(buffer);
+    } catch (readErr) {
+      if (signal?.aborted || readErr?.name === 'AbortError') throw readErr;
+      streamReadError = readErr;
+    } finally {
+      try { reader.releaseLock(); } catch { /* already released */ }
+    }
+
+    if (finalResult) return finalResult;
+    if (accumulatedText && !signal?.aborted) {
+      return { partial: true, text: accumulatedText, provider: lastRoute.provider, model: lastRoute.model, error: streamReadError };
+    }
+    if (streamReadError) throw streamReadError;
     return null;
-  }
-
-  const headerProvider = response.headers.get('x-ai-provider');
-  const headerModel = response.headers.get('x-ai-model');
-  if (headerProvider || headerModel) onProvider?.({ provider: headerProvider || '', model: headerModel || '' });
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let finalResult = null;
-  let receivedTokens = false;
-  const consumeFrame = frame => {
-    const lines = frame.split(/\r?\n/);
-    const event = lines.find(line => line.startsWith('event:'))?.slice(6).trim() || 'message';
-    const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('\n');
-    if (!data) return;
-    let value;
-    try { value = JSON.parse(data); } catch { value = { token: data }; }
-    if (event === 'token') {
-      const tokenValue = String(value.token || '');
-      if (tokenValue) receivedTokens = true;
-      onToken?.(tokenValue);
-    }
-    if (event === 'reset') {
-      receivedTokens = false;
-      onReset?.();
-    }
-    if (event === 'provider') onProvider?.(value);
-    if (event === 'done') finalResult = value;
-    if (event === 'error') throw new GenerationApiError(value.error || 'The streamed response failed.', value.status || 502, value);
   };
 
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-      const frames = buffer.split(/\r?\n\r?\n/);
-      buffer = frames.pop() || '';
-      frames.forEach(consumeFrame);
-      if (done) break;
-    }
-    if (buffer.trim()) consumeFrame(buffer);
-  } finally {
-    reader.releaseLock();
+  const firstAttempt = await runAttempt(payload, true);
+  if (!firstAttempt || !firstAttempt.partial || signal?.aborted) return firstAttempt;
+
+  const baseMessages = Array.isArray(payload.messages) ? payload.messages : [];
+  const continuedMessages = [
+    ...baseMessages,
+    { role: 'assistant', content: firstAttempt.text },
+    { role: 'user', content: `[Continue cleanly from exactly where you left off without repeating earlier text:]\n...${firstAttempt.text.slice(-1500)}` }
+  ];
+  const continuation = await runAttempt({ ...payload, messages: continuedMessages }, false).catch(() => null);
+  if (continuation?.text) {
+    return {
+      ...continuation,
+      text: `${firstAttempt.text}${continuation.text}`,
+      provider: continuation.provider || firstAttempt.provider,
+      model: continuation.model || firstAttempt.model
+    };
   }
-  if (!finalResult && receivedTokens) throw new GenerationApiError('The response stream ended before it was complete.', 502);
-  return finalResult;
+  return {
+    text: firstAttempt.text,
+    provider: firstAttempt.provider || 'Zulora AI',
+    model: firstAttempt.model || payload.modelPreference || 'auto'
+  };
 }
 
 /** Streams real text-to-video provider status from the authenticated video route. */

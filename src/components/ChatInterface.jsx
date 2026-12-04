@@ -77,6 +77,11 @@ import { MotionArtifact, detectMotionArtifact } from './chat/MotionArtifact';
 import ThoughtProcess from './chat/ThoughtProcess';
 import ResponseProcess from './chat/ResponseProcess';
 import { getUserPersonalContext, saveUserConversationContext, indexUserFact } from '../lib/ai/memory';
+import BuilderWorkspace from './builder/BuilderWorkspace';
+import FileDownloadCard from './chat/FileDownloadCard';
+import { detectRequestedExportFormats, generateExportArtifact } from '../lib/files/generator';
+import { parseReminderRequest, createReminder, syncAndArmReminders } from '../services/reminderService';
+import { analyzeUploadedVideo } from '../lib/video/processor';
 
 /* ============================================================
    CONSTANTS
@@ -313,8 +318,46 @@ CodeBlock.displayName = 'CodeBlock';
 /* ============================================================
    MARKDOWN RENDERER
    ============================================================ */
-const MarkdownContent = memo(({ content, promptContext = '' }) => {
+const MarkdownContent = memo(({ content, promptContext = '', inlineImages = [], onOpenBuilder }) => {
   const cleanedContent = React.useMemo(() => cleanMathAndFormatting(content), [content]);
+  const imagesPool = React.useMemo(
+    () => (Array.isArray(inlineImages) ? inlineImages.filter(img => img?.url && /^https?:\/\//i.test(img.url)) : []),
+    [inlineImages]
+  );
+  const headingImageCursorRef = useRef(0);
+  headingImageCursorRef.current = 0;
+
+  const renderInlineTopicImage = (headingText = '') => {
+    if (!imagesPool.length || headingImageCursorRef.current >= Math.min(imagesPool.length, 3)) return null;
+    const words = String(headingText || '').toLowerCase().split(/\W+/).filter(w => w.length > 3);
+    let chosenIdx = imagesPool.findIndex((img, idx) =>
+      idx >= headingImageCursorRef.current && words.some(w => `${img.title || ''} ${img.domain || ''}`.toLowerCase().includes(w))
+    );
+    if (chosenIdx < 0) chosenIdx = headingImageCursorRef.current;
+    const img = imagesPool[chosenIdx];
+    headingImageCursorRef.current = Math.max(headingImageCursorRef.current + 1, chosenIdx + 1);
+    if (!img) return null;
+    const domain = img.domain || (() => { try { return new URL(img.sourceUrl || img.url).hostname.replace(/^www\./, ''); } catch { return 'web'; } })();
+    return (
+      <figure className="my-3 overflow-hidden rounded-xl border border-slate-200/80 bg-white/80 shadow-xs dark:border-slate-700/70 dark:bg-slate-900/60 max-w-md">
+        <a href={img.sourceUrl || img.url} target="_blank" rel="noopener noreferrer" className="block overflow-hidden bg-slate-950/10">
+          <img
+            src={img.thumbnailUrl || img.url}
+            alt={img.title || headingText || 'Reference visual'}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            className="max-h-56 w-full object-cover transition-transform duration-300 hover:scale-[1.02]"
+          />
+        </a>
+        <figcaption className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] text-slate-600 dark:text-slate-300 border-t border-slate-200/60 dark:border-slate-800">
+          <span className="truncate">{img.title || headingText || 'Reference image'}</span>
+          <a href={img.sourceUrl || img.url} target="_blank" rel="noopener noreferrer" className="shrink-0 font-semibold text-sky-600 dark:text-sky-400 hover:underline">
+            {domain}
+          </a>
+        </figcaption>
+      </figure>
+    );
+  };
   return (
     <div className="prose-chat min-w-0 max-w-full overflow-x-auto">
       <ReactMarkdown
@@ -331,7 +374,7 @@ const MarkdownContent = memo(({ content, promptContext = '' }) => {
                   return <DiagramViewer language={lang} code={rawCode} />;
                 }
                 if (blockKind === 'sandbox') {
-                  return <CodeArtifactRunner language={lang} code={rawCode} />;
+                  return <CodeArtifactRunner language={lang} code={rawCode} onOpenBuilder={(c, l) => onOpenBuilder?.({ code: c, language: l, title: promptContext?.slice(0, 60) || 'Interactive Build' })} />;
                 }
               }
               return (
@@ -392,7 +435,12 @@ const MarkdownContent = memo(({ content, promptContext = '' }) => {
             );
           },
           h1: ({ children }) => <h1 className="text-xl font-bold mt-4 mb-2 text-slate-900 dark:text-white">{children}</h1>,
-          h2: ({ children }) => <h2 className="text-lg font-bold mt-4 mb-2 text-slate-900 dark:text-white">{children}</h2>,
+          h2: ({ children }) => (
+            <>
+              <h2 className="text-lg font-bold mt-4 mb-2 text-slate-900 dark:text-white">{children}</h2>
+              {renderInlineTopicImage(String(children || ''))}
+            </>
+          ),
           h3: ({ children }) => <h3 className="text-base font-semibold mt-3 mb-1.5 text-slate-800 dark:text-slate-100">{children}</h3>,
           ul: ({ children }) => <ul className="list-disc pl-5 my-2 space-y-1">{children}</ul>,
           ol: ({ children }) => <ol className="list-decimal pl-5 my-2 space-y-1">{children}</ol>,
@@ -456,7 +504,7 @@ const TypingIndicator = () => (
 /* ============================================================
    MESSAGE BUBBLE
    ============================================================ */
-const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], onReconnect }) => {
+const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onReconnect }) => {
   const isUser = message.role === 'user';
   const timestamp = message.timestamp
     ? new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -466,7 +514,7 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
 
   return (
     <div
-      className={`group flex items-start gap-3 animate-fade-slide ${isUser ? 'flex-row-reverse' : ''}`}
+      className={`group flex items-start gap-3 ${isUser ? 'flex-row-reverse animate-fade-slide' : ''}`}
       onMouseEnter={() => setShowActions(true)}
       onMouseLeave={() => setShowActions(false)}
     >
@@ -504,12 +552,12 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
           )}
         </div>
 
-        {/* Bubble */}
+        {/* Message Body: clean editorial reading flow for AI responses, crisp pill for user */}
         <div
-          className={`relative min-w-0 max-w-full overflow-hidden rounded-2xl px-4 py-3 shadow-sm transition-all duration-200
+          className={`relative min-w-0 max-w-full transition-colors duration-200
             ${isUser
-              ? 'bg-gradient-to-br from-sky-500 to-sky-600 text-white rounded-tr-sm'
-              : 'glass-pearl dark:glass-dark border border-white/60 dark:border-slate-700/60 rounded-tl-sm text-slate-800 dark:text-slate-200'
+              ? 'overflow-hidden rounded-2xl rounded-tr-sm px-4 py-3 shadow-sm bg-gradient-to-br from-sky-500 to-sky-600 text-white'
+              : 'w-full px-1 py-1.5 text-slate-800 dark:text-slate-100'
             }`}
         >
           {isUser ? (
@@ -546,9 +594,12 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
               />
               {(() => {
                 const art = !message.streaming && message.role === 'assistant' ? detectMotionArtifact(message.content) : null;
-                if (art && art.hasArtifact) return React.createElement(React.Fragment, null, React.createElement(MotionArtifact, { htmlCode: art.htmlCode, title: art.title }), React.createElement(MarkdownContent, { content: art.cleanedText, promptContext }));
-                return React.createElement(MarkdownContent, { content: message.content, promptContext });
+                if (art && art.hasArtifact) return React.createElement(React.Fragment, null, React.createElement(MotionArtifact, { htmlCode: art.htmlCode, title: art.title }), React.createElement(MarkdownContent, { content: art.cleanedText, promptContext, inlineImages: message.images, onOpenBuilder }));
+                return React.createElement(MarkdownContent, { content: message.content, promptContext, inlineImages: message.images, onOpenBuilder });
               })()}
+              {Array.isArray(exportArtifacts) && exportArtifacts.map((artifact, idx) => (
+                <FileDownloadCard key={`${artifact.filename}-${idx}`} artifact={artifact} />
+              ))}
               {!message.streaming && (
                 <SourcesDrawer
                   sources={message.sources}
@@ -774,6 +825,8 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   const [showGuestUpgrade, setShowGuestUpgrade] = useState(false);
   const [guestUsage, setGuestUsage] = useState(() => guestGate.check());
   const [showMoreTools, setShowMoreTools] = useState(false);
+  const [builderArtifact, setBuilderArtifact] = useState(null);
+  const [exportArtifactsMap, setExportArtifactsMap] = useState(() => new Map());
 
   const messagesEndRef = useRef(null);
   const messagesContainerRef = useRef(null);
@@ -793,6 +846,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   const chatMountedRef = useRef(true);
   // App-switch stream persistence: tracks page visibility without aborting active streams
   const isHiddenRef = useRef(false);
+  const userRequestedStopRef = useRef(false);
   const modelPreferenceKey = `${CHAT_MODEL_PREFERENCE_KEY}_${currentUser?.uid || 'guest'}`;
   const skipModelPreferenceWriteRef = useRef(false);
 
@@ -836,12 +890,14 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   const stopGeneration = useCallback(() => {
     const controller = activeGenerationControllerRef.current;
     if (!controller) return;
+    userRequestedStopRef.current = true;
     controller.abort();
     activeGenerationControllerRef.current = null;
     sendingRef.current = false;
     setLoading(false);
     setShowThinking(false);
     setMediaAnalysisStatus('');
+    setTimeout(() => { userRequestedStopRef.current = false; }, 0);
   }, []);
 
   useEffect(() => {
@@ -849,11 +905,18 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
     return () => {
       chatMountedRef.current = false;
       clearTimeout(thinkingTimerRef.current);
-      activeGenerationControllerRef.current?.abort();
+      if (userRequestedStopRef.current) {
+        activeGenerationControllerRef.current?.abort();
+      }
       for (const cleanup of activeStreamCleanupsRef.current) cleanup();
       activeStreamCleanupsRef.current.clear();
     };
   }, []);
+
+  // Re-arm active PWA reminders & alarms on login / load
+  useEffect(() => {
+    syncAndArmReminders(currentUser?.uid).catch(() => {});
+  }, [currentUser?.uid]);
 
   // Request notification permission for background push completion alerts
   useEffect(() => {
@@ -890,13 +953,14 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
     return () => previews.forEach(url => URL.revokeObjectURL(url));
   }, [attachments]);
 
-  // Sync messages when activeSession changes
+  // Sync messages when activeSession changes without interrupting an active live stream
   useEffect(() => {
     if (Array.isArray(activeSession?.messages)) {
       const sessionIsLive = Array.from(activeRequestsRef.current.values()).includes(activeSession.id);
+      if (sessionIsLive) return;
       setMessages(activeSession.messages
         .filter(message => message && typeof message === 'object')
-        .map(message => message.streaming && !sessionIsLive
+        .map(message => message.streaming
           ? { ...message, streaming: false, interrupted: true }
           : message));
     } else {
@@ -1025,7 +1089,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   const addAttachments = useCallback(files => {
     const incoming = Array.from(files || []).filter(Boolean).map(normalizeAttachmentFile);
     setAttachments(previous => {
-      const added = incoming.slice(0, Math.max(0, 5 - previous.length));
+      const added = incoming.slice(0, Math.max(0, 10 - previous.length));
       added.forEach(file => {
         // Instant client-side Base64 conversion without waiting for send
         getAttachmentDataUrl(file).catch(() => {});
@@ -1065,7 +1129,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
 
   const handleFileSelect = event => {
     const selectedFiles = Array.from(event.currentTarget.files || []).map(normalizeAttachmentFile)
-      .slice(0, Math.max(0, 5 - attachments.length));
+      .slice(0, Math.max(0, 10 - attachments.length));
     try {
       addAttachments(selectedFiles);
     } finally {
@@ -1483,12 +1547,124 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         return;
       }
 
+      // Handle natural-language PWA reminder / timer / alarm requests directly
+      const reminderIntent = parseReminderRequest(basePrompt);
+      if (reminderIntent) {
+        pushThinkingStep('Scheduling reminder & notification...', 'running');
+        const created = await createReminder(currentUser?.uid, reminderIntent);
+        const triggerStr = new Date(created.triggerAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        const aiMsg = {
+          id: assistantId,
+          role: 'assistant',
+          content: `Scheduled **${created.kind}** for **${triggerStr}**:\n\n> ${created.label}\n\nKeep notifications enabled to receive the browser/PWA alert when it fires.`,
+          timestamp: Date.now(),
+          model: 'Zulora Reminders',
+          provider: 'PWA Scheduler',
+          thinkingSteps: [{ label: 'Reminder armed', status: 'done', detail: triggerStr }]
+        };
+        const finalMessages = [...newMessages.filter(m => m.id !== assistantId), aiMsg];
+        if (isRequestCurrent()) setMessages(finalMessages);
+        if (currentUser?.uid) firestoreService.saveChatSession(currentUser.uid, sessionId, { id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), pending: false, generationState: 'complete' }).catch(() => {});
+        onUpdateSession?.({ id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), pending: false, generationState: 'complete' });
+        return;
+      }
+
+      // Handle uploaded video understanding via FFmpeg/FFprobe + contact sheets + Whisper/Gemini 2-pass analysis
+      const videoAnalysisFile = !videoEditRequest ? videoFiles[0] : null;
+      if (videoAnalysisFile) {
+        pushThinkingStep('Extracting frames & audio...', 'running');
+        try {
+          const videoDataUrl = await getAttachmentDataUrl(videoAnalysisFile, generationController.signal);
+          const idToken = currentUser?.getIdToken ? await currentUser.getIdToken().catch(() => '') : '';
+          const vRes = await analyzeUploadedVideo(
+            {
+              videoBase64: videoDataUrl,
+              filename: videoAnalysisFile.name,
+              mimeType: attachmentMimeType(videoAnalysisFile),
+              prompt: basePrompt
+            },
+            idToken,
+            (stage, pct) => pushThinkingStep(stage, pct === 100 ? 'done' : 'running', `${pct}%`),
+            generationController.signal
+          );
+          const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
+          setQueryTime(elapsed);
+          const transcriptSection = vRes.transcript?.transcriptText
+            ? `\n\n### Audio Transcript\n${vRes.transcript.transcriptText}`
+            : '';
+          const sheetImages = (vRes.contactSheets || []).map((url, idx) => ({
+            url,
+            title: `Contact Sheet ${idx + 1} (${vRes.metadata?.duration}s · ${vRes.sampledFps}fps)`,
+            domain: 'zulora.in'
+          }));
+          const aiMsg = {
+            id: assistantId,
+            role: 'assistant',
+            content: `${vRes.analysis}${transcriptSection}\n\n*Analyzed ${vRes.frameCount} adaptive frames (${vRes.sceneChangeCount} scene changes) across ${vRes.metadata?.duration}s (${vRes.metadata?.width}×${vRes.metadata?.height}).*`,
+            timestamp: Date.now(),
+            model: 'Gemini 3.8 Flash · Video Skill',
+            provider: 'Zulora Video Analyst',
+            images: sheetImages,
+            videoCacheId: vRes.cacheId,
+            queryTime: elapsed,
+            thinkingSteps: shouldShowThinkingBox ? [...thinkingSteps] : undefined
+          };
+          const finalMessages = [...newMessages.filter(m => m.id !== assistantId), aiMsg];
+          logMessage(aiMsg);
+
+      // Generate downloadable .docx / .xlsx / .pptx / .pdf / chart artifacts when requested
+      const requestedExports = detectRequestedExportFormats(basePrompt);
+      if (requestedExports.length) {
+        Promise.all(requestedExports.map(kind => generateExportArtifact(kind, sessionTitle || basePrompt.slice(0, 50), responseText).catch(() => null)))
+          .then(files => {
+            const validFiles = files.filter(Boolean);
+            if (validFiles.length) {
+              setExportArtifactsMap(prev => {
+                const next = new Map(prev);
+                next.set(assistantId, validFiles);
+                return next;
+              });
+            }
+          });
+      }
+          if (isRequestCurrent()) setMessages(finalMessages);
+          if (currentUser?.uid) firestoreService.saveChatSession(currentUser.uid, sessionId, { id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), pending: false, generationState: 'complete' }).catch(() => {});
+          if (isRequestCurrent()) onUpdateSession?.({ id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), pending: false, generationState: 'complete' });
+          return;
+        } catch (vErr) {
+          if (vErr?.upgradeRequired) setIsPricingModalOpen(true);
+          pushThinkingStep('Video skill fallback to direct multimodal', 'done', vErr?.message || '');
+        }
+      }
+
       if (videoEditRequest && videoAttachFile) {
         pushThinkingStep('Probing video specifications (ffprobe)', 'running');
         try {
-          const editedVideo = await runFullVideoPipeline(videoAttachFile, basePrompt, p => {
-            pushThinkingStep(`${p.stage}: ${p.message || ''}`, p.stage === 'Done' ? 'done' : 'running', `${p.percent}%`);
-          }, currentUser, generationController.signal);
+          let editedVideo = null;
+          if (/\b(trim|cut|clip|speed|slow|faster|grayscale|black|sepia|vibrant|sharpen|filter)\b/i.test(basePrompt)) {
+            const videoDataUrl = await getAttachmentDataUrl(videoAttachFile, generationController.signal);
+            const idToken = currentUser?.getIdToken ? await currentUser.getIdToken().catch(() => '') : '';
+            const editResp = await fetch('/api/video/edit', {
+              method: 'POST',
+              signal: generationController.signal,
+              headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
+              body: JSON.stringify({
+                videoBase64: videoDataUrl,
+                filename: videoAttachFile.name,
+                mimeType: attachmentMimeType(videoAttachFile),
+                instruction: basePrompt
+              })
+            });
+            if (editResp.ok) {
+              const editData = await editResp.json();
+              if (editData?.url) editedVideo = { url: editData.url };
+            }
+          }
+          if (!editedVideo) {
+            editedVideo = await runFullVideoPipeline(videoAttachFile, basePrompt, p => {
+              pushThinkingStep(`${p.stage}: ${p.message || ''}`, p.stage === 'Done' ? 'done' : 'running', `${p.percent}%`);
+            }, currentUser, generationController.signal);
+          }
 
           const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
           setQueryTime(elapsed);
@@ -1642,12 +1818,18 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         }
       );
 
-      const result = (codeGenerationRequest || isVideoGenIntent(basePrompt))
-        ? await backgroundTaskManager.runTracked('code', `Generating interactive build: ${basePrompt.slice(0, 64)}`, updateProgress => {
-          updateCodeTaskProgress = updateProgress;
-          updateCodeTaskProgress(2);
-          return generateModelResponse();
-        }).promise
+      const result = (!simpleQuery)
+        ? await backgroundTaskManager.runTracked(
+            codeGenerationRequest || isVideoGenIntent(basePrompt) ? 'code' : 'generation',
+            codeGenerationRequest || isVideoGenIntent(basePrompt)
+              ? `Building interactive output: ${basePrompt.slice(0, 56)}`
+              : `Processing request: ${basePrompt.slice(0, 56)}`,
+            updateProgress => {
+              updateCodeTaskProgress = updateProgress;
+              updateCodeTaskProgress(2);
+              return generateModelResponse();
+            }
+          ).promise
         : await generateModelResponse();
       await drainTypewriter();
 
@@ -1720,12 +1902,24 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         return finalMessages;
       });
 
-      // Background push notification when user has navigated away or tab is hidden
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      // Dispatch in-app toast + browser Web Notification when task finishes in another chat/tab/background
+      const isTabHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      const switchedSessionOrTab = !isRequestCurrent();
+      if ((switchedSessionOrTab || isTabHidden) && typeof window !== 'undefined') {
+        const shortLabel = (sessionTitle && sessionTitle !== 'Untitled Chat' ? sessionTitle : basePrompt).slice(0, 52);
+        window.dispatchEvent(new CustomEvent('zulora-toast', {
+          detail: {
+            title: 'Task Complete · Response Ready',
+            message: `"${shortLabel}" has finished generating.`
+          }
+        }));
+      }
+      if (isTabHidden || switchedSessionOrTab) {
         sendCompletionNotification({
           sessionId,
           sessionTitle,
-          promptSnippet: basePrompt.slice(0, 60)
+          promptSnippet: basePrompt.slice(0, 60),
+          force: switchedSessionOrTab
         }).catch(err => console.warn('[Notifications] Background push failed:', err));
       }
 
@@ -1893,6 +2087,8 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
                       isSpeaking={isSpeakingIndex}
                       copiedIndex={copiedIndex}
                       attachmentPreviews={messageMedia.get(msg.id) || []}
+                      exportArtifacts={exportArtifactsMap.get(msg.id) || []}
+                      onOpenBuilder={setBuilderArtifact}
                     />
                     {isLastCompletedAssistant && !loading && (
                       <div className="w-full pl-0 sm:pl-11 pr-0 sm:pr-2 mt-1">
@@ -1924,7 +2120,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       )}
 
       {/* ─── Input Area ─── */}
-      <div className="chat-composer-wrapper relative z-50 shrink-0 border-t border-slate-200/70 bg-white/80 px-2.5 pt-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] backdrop-blur-xl dark:border-slate-800/70 dark:bg-[#070b14]/90 sm:px-4 sm:py-4 sm:pb-4 md:px-6">
+      <div className="chat-composer-wrapper relative z-30 shrink-0 border-t border-slate-200/70 bg-white/80 px-2.5 pt-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] backdrop-blur-xl dark:border-slate-800/70 dark:bg-[#070b14]/90 sm:px-4 sm:py-4 sm:pb-4 md:px-6">
 
         {/* Input Box */}
         <ChatInput
@@ -1984,6 +2180,16 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         <div aria-hidden="true" className="fixed inset-0 z-40" onClick={() => setShowEffortMenu(false)} />
       )}
       
+      {builderArtifact && (
+        <BuilderWorkspace
+          code={builderArtifact.code}
+          language={builderArtifact.language}
+          title={builderArtifact.title}
+          onClose={() => setBuilderArtifact(null)}
+          onRevise={(revPrompt) => sendMessage(revPrompt)}
+        />
+      )}
+
       {guestMode && showGuestUpgrade && <GuestGateModal
         onSignIn={() => { setShowGuestUpgrade(false); onNavigate?.('/login'); }}
         onClose={() => setShowGuestUpgrade(false)}

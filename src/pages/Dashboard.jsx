@@ -153,6 +153,29 @@ export const Dashboard = ({
     return () => { active = false; };
   }, [currentUser?.uid]);
 
+  // Real-time cloud sync for open chat session across mobile & computer
+  useEffect(() => {
+    if (!currentUser?.uid || !activeSession?.id) return;
+    const unsubscribe = firestoreService.listenChatSession(currentUser.uid, activeSession.id, (remoteSession) => {
+      setActiveSession(previous => {
+        if (!previous || previous.id !== remoteSession.id) return previous;
+        const localCount = Array.isArray(previous.messages) ? previous.messages.length : 0;
+        const remoteCount = Array.isArray(remoteSession.messages) ? remoteSession.messages.length : 0;
+        if (Number(remoteSession.updatedAt || 0) > Number(previous.updatedAt || 0) || remoteCount > localCount) {
+          return {
+            ...previous,
+            ...remoteSession,
+            messages: Array.isArray(remoteSession.messages)
+              ? remoteSession.messages.filter(m => m && typeof m === 'object' && typeof m.role === 'string')
+              : previous.messages || []
+          };
+        }
+        return previous;
+      });
+    });
+    return () => unsubscribe();
+  }, [currentUser?.uid, activeSession?.id]);
+
   const handleNewChat = useCallback(async () => {
     if (currentUser?.uid && activeSession?.id && Array.isArray(activeSession?.messages) && activeSession.messages.length > 0) {
       try {
@@ -182,6 +205,13 @@ export const Dashboard = ({
 
   const handleSelectChat = useCallback((session) => {
     if (!session || typeof session !== 'object') return;
+    if (currentUser?.uid && session?.id) {
+      firestoreService.getChatSession(currentUser.uid, String(session.id)).then(fresh => {
+        if (fresh && typeof fresh === 'object' && fresh.id === session.id) {
+          setActiveSession(prev => prev?.id === fresh.id && Number(fresh.updatedAt || 0) >= Number(prev.updatedAt || 0) ? fresh : prev);
+        }
+      }).catch(() => {});
+    }
     if (currentUser?.uid && session?.id) {
       try {
         localStorage.setItem(`zulora_active_chat_${currentUser.uid}`, String(session.id));
@@ -272,7 +302,8 @@ export const Dashboard = ({
         {/* Main Interactive Area — wrapped in DashboardErrorBoundary */}
         <DashboardErrorBoundary>
           <main aria-label={`${safeDisplayName}'s Zulora AI workspace`} className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden relative">
-            {activeTab === 'chat' && (
+            {/* Keep ChatInterface mounted across tab switches so background generations never abort */}
+            <div className={activeTab === 'chat' ? 'flex-1 min-w-0 min-h-0 flex flex-col h-full' : 'hidden'}>
               <ChatInterface
                 activeSession={activeSession}
                 onUpdateSession={handleUpdateSession}
@@ -284,7 +315,7 @@ export const Dashboard = ({
                 onNavigate={onNavigate}
                 onOpenRewards={() => setIsRewardModalOpen(true)}
               />
-            )}
+            </div>
 
             {activeTab === 'image' && <ImageGenerator />}
             {activeTab === 'video' && <VideoGenerator />}

@@ -527,8 +527,9 @@ const tryGeminiKey = async (key, prompt, contextMessages, tier = 'pro', options 
 async function tryGeminiKeyWaterfall(prompt, contextMessages, preferredModel, options, errors) {
   const keys = getGeminiKeyPool();
   if (!keys.length) return null;
-  const models = [preferredModel];
-  if (![GEMINI_PRO_MODEL_ID, 'gemini-2.5-pro'].includes(preferredModel)) models.push(GEMINI_PRO_MODEL_ID);
+  const models = options.strictModel
+    ? (preferredModel === 'gemini-3.8-flash' ? ['gemini-3.8-flash', 'gemini-3.6-flash'] : [preferredModel])
+    : [...new Set([preferredModel, 'gemini-3.8-flash', GEMINI_PRO_MODEL_ID])];
   for (let modelIndex = 0; modelIndex < models.length; modelIndex += 1) {
     const model = models[modelIndex];
     const candidates = keys.map((key, index) => ({ key, index }));
@@ -662,13 +663,13 @@ export const apiRouter = {
     const effortNorm = String(options.effortLevel || options.effort || 'medium').toLowerCase();
     const isComplex = coding || websiteBuild || isMotionOrResearch || vision || effortNorm === 'high' || effortNorm === 'extra' || effortNorm === 'max';
     const strictModel = requestedTier !== 'auto';
-    const autoTier = 'gemini-3.8-flash';
+    const autoTier = isComplex ? 'gemini-3.8-flash' : 'gemini-3.5-flash-lite';
     const tier = vision
       ? (directGeminiModel ? requestedTier : 'gemini-3.8-flash')
       : requestedTier === 'auto' ? autoTier : requestedTier;
     const highTierCodeRequest = (coding || websiteBuild || isMotionOrResearch) && (flagship || requestedTier === 'gemini-3.8-flash' || requestedTier === 'auto' || requestedTier === 'pro');
     const tokenBudget = resolveTokenBudget(effortNorm, coding || websiteBuild, isMotionOrResearch);
-    options = { ...options, coding, websiteBuild, flagship: highTierCodeRequest || isComplex, maxTokens: Math.max(tokenBudget, isComplex ? CODE_GENERATION_MAX_TOKENS : 16_384), tier, preferBestKey: flagship || isComplex, streamState: options.streamState || { sent: false } };
+    options = { ...options, strictModel, coding, websiteBuild, flagship: highTierCodeRequest || isComplex, maxTokens: Math.max(tokenBudget, isComplex ? CODE_GENERATION_MAX_TOKENS : 16_384), tier, preferBestKey: flagship || isComplex, streamState: options.streamState || { sent: false } };
 
     // Smart Auto Search & Real-World Image Discovery (blocks greetings like "Hi")
     const searchIntent = classifySearchIntent(prompt, {
@@ -702,7 +703,7 @@ export const apiRouter = {
         options.onProgress?.({ label: 'Proceeding with model knowledge', status: 'done' });
       }
     }
-    const messages = [...buildHistory(contextMessages), { role: 'user', content: prompt }];
+    const messages = [...buildHistory(contextMessages, isComplex), { role: 'user', content: prompt }];
 
     // Stream first, then let the server's authenticated request path enforce limits.
     if (!simpleQuery && !options.onToken) {

@@ -1,5 +1,6 @@
 import React, { useRef, useState, useCallback, useEffect } from 'react';
-import { Play, Pause, RefreshCw, Maximize2, Download, Code2 } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Play, Pause, RefreshCw, Maximize2, Download, Code2, X } from 'lucide-react';
 
 /**
  * MotionArtifact — Claude-style interactive HTML5/Canvas animation preview.
@@ -53,18 +54,20 @@ export function MotionArtifact({ htmlCode, title = 'Motion Artifact' }) {
   }, [isPlaying]);
 
   const handleFullscreen = useCallback(() => {
-    if (!document.fullscreenElement && containerRef.current) {
-      containerRef.current.requestFullscreen?.().then(() => setIsFullscreen(true)).catch(() => {});
-    } else {
-      document.exitFullscreen?.().then(() => setIsFullscreen(false)).catch(() => {});
-    }
+    setIsFullscreen(prev => !prev);
   }, []);
 
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, []);
+    if (!isFullscreen) return;
+    const onKeyDown = e => { if (e.key === 'Escape') setIsFullscreen(false); };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isFullscreen]);
 
   const handleDownloadHTML = useCallback(() => {
     const blob = new Blob([htmlCode], { type: 'text/html' });
@@ -171,6 +174,18 @@ export function MotionArtifact({ htmlCode, title = 'Motion Artifact' }) {
           Download HTML
         </button>
       </div>
+      {isFullscreen && typeof document !== 'undefined' && createPortal(
+        <div role="dialog" aria-modal="true" aria-label={`Fullscreen motion artifact: ${title}`} className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/95 p-2 backdrop-blur-md sm:p-5" onClick={() => setIsFullscreen(false)}>
+          <div className="flex h-[92dvh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-[#0a0a12] shadow-2xl" onClick={e => e.stopPropagation()}>
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-4 py-2.5 text-xs font-semibold text-slate-200">
+              <span className="truncate">{title} · Interactive Motion Preview</span>
+              <button type="button" onClick={() => setIsFullscreen(false)} aria-label="Close fullscreen motion preview" className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"><X className="h-4 w-4" /></button>
+            </div>
+            <div className="relative min-h-0 flex-1 bg-black"><iframe srcDoc={srcDoc} title={`${title} Fullscreen`} sandbox="allow-scripts" className="h-full w-full border-0 block" /></div>
+          </div>
+        </div>,
+        document.body
+      )}
     </div>
   );
 }

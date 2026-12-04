@@ -67,9 +67,14 @@ class BackgroundTaskManager {
         task.completedAt = Date.now();
         this.notifyUser('Task Complete', `"${label}" has finished successfully.`);
       } catch (err) {
-        task.status = 'failed';
-        task.error = err.message || 'Task failed';
-        this.notifyUser('Task Failed', `"${label}" encountered an error: ${task.error}`);
+        if (err?.name === 'AbortError') {
+          task.status = 'cancelled';
+          task.error = null;
+        } else {
+          task.status = 'failed';
+          task.error = err?.message || 'Task failed';
+          this.notifyUser('Task Failed', `"${label}" encountered an error: ${task.error}`);
+        }
       } finally {
         this.notify();
         // Prune finished task after 10 minutes

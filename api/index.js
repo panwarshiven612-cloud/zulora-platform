@@ -8,6 +8,8 @@ import paymentUtrHandler from '../server/handlers/payments/utr.js';
 import searchHandler from '../server/handlers/search.js';
 import telegramHandler from '../server/handlers/telegram.js';
 import videoHandler from '../server/handlers/video.js';
+import videoAnalyzeHandler from '../server/handlers/video-analyze.js';
+import videoEditHandler from '../server/handlers/video-edit.js';
 import videoRenderHandler from '../server/handlers/video-render.js';
 import voiceHandler from '../server/handlers/voice.js';
 import voiceTokenHandler from '../server/handlers/voice-token.js';
@@ -44,6 +46,9 @@ const ROUTES = Object.freeze({
   'telegram/check_linked': telegramHandler,
   'telegram-webhook': telegramHandler,
   video: videoHandler,
+  'video/analyze': videoAnalyzeHandler,
+  'video/frames': videoAnalyzeHandler,
+  'video/edit': videoEditHandler,
   'video-render': videoRenderHandler,
   'video-render/generate': videoRenderHandler,
   'video-render/status': videoRenderHandler,
