@@ -383,8 +383,11 @@ export async function POST(req: Request) {
 
   // Model Routing & Task Classification - Strict Binding to Client Selection
   const requestedModel = body.modelId || body.modelPreference || body.model || 'auto';
-  const bodyAttachments = Array.isArray((body as any).attachments) ? (body as any).attachments : [];
-  const hasAttachments = Boolean(body.driveContext) || bodyAttachments.length > 0;
+  const bodyAttachments = Array.isArray((body as any)?.attachments) ? (body as any).attachments : [];
+  const videoFiles = Array.isArray((body as any)?.videoFiles)
+    ? (body as any).videoFiles
+    : bodyAttachments.filter((att: any) => String(att?.mimeType || att?.type || '').toLowerCase().startsWith('video/'));
+  const hasAttachments = Boolean(body.driveContext) || bodyAttachments.length > 0 || videoFiles.length > 0;
   const effortLevel = String(body.effortLevel || 'medium').toLowerCase();
   const resolved = resolveModelRoute(requestedModel, lastUserPrompt, hasAttachments, effortLevel);
   const { provider: initialProvider, model: initialModel, isAuto, strictModel, maxTokens, taskType, timeoutMs } = resolved;

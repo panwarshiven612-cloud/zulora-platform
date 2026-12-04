@@ -131,6 +131,9 @@ const getZuloraEngineLabel = (model = '', provider = '', effort = '') => {
     const effortText = effort ? `${effort.charAt(0).toUpperCase() + effort.slice(1)} Effort (65k Tokens)` : 'High Effort (65k Tokens)';
     return `Gemini 3.8 Flash | ${effortText}${fallbackTag}`;
   }
+  if (modelId === 'gemini-3.6-flash' || modelId === 'gemini 3.6 flash' || (modelId.includes('3.6') && modelId.includes('flash'))) {
+    return `Gemini 3.6 Flash | Balanced${fallbackTag}`;
+  }
   if (modelId === 'gemini-3.5-flash-lite' || modelId === 'gemini 3.5 flash lite' || (modelId.includes('3.5') && modelId.includes('lite'))) {
     return `Gemini 3.5 Flash Lite | Ultra Fast${fallbackTag}`;
   }
@@ -1224,6 +1227,9 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
     if (generationController.signal.aborted) { finishPreparation(); return; }
 
     // Read media on the client and send inline data to the model; user attachments are never auto-uploaded.
+    const videoFiles = Array.isArray(activeAttachedFiles)
+      ? activeAttachedFiles.filter(file => attachmentMimeType(file).startsWith('video/'))
+      : [];
     let fullPrompt = basePrompt;
     let attachmentPayloads = [];
     try {
@@ -1232,7 +1238,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       if (!uploadDirectlyToDrive) {
         const imageFiles = activeAttachedFiles.filter(isImageAttachment);
         const pdfFiles = activeAttachedFiles.filter(isPdfAttachment);
-        const videoFiles = activeAttachedFiles.filter(file => attachmentMimeType(file).startsWith("video/"));
         const textFiles = activeAttachedFiles.filter(file => !isImageAttachment(file) && !isPdfAttachment(file) && !attachmentMimeType(file).startsWith("video/"));
         const shouldRenderVideoEdit = videoFiles.length > 0 && isVideoEditIntent(basePrompt);
         const directVideoFiles = shouldRenderVideoEdit ? [] : videoFiles;
@@ -1570,7 +1575,8 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       }
 
       // Handle uploaded video understanding via FFmpeg/FFprobe + contact sheets + Whisper/Gemini 2-pass analysis
-      const videoAnalysisFile = !videoEditRequest ? videoFiles[0] : null;
+      const safeVideoFiles = Array.isArray(videoFiles) ? videoFiles : [];
+      const videoAnalysisFile = !videoEditRequest && safeVideoFiles.length > 0 ? safeVideoFiles[0] : null;
       if (videoAnalysisFile) {
         pushThinkingStep('Extracting frames & audio...', 'running');
         try {
@@ -1611,22 +1617,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           };
           const finalMessages = [...newMessages.filter(m => m.id !== assistantId), aiMsg];
           logMessage(aiMsg);
-
-      // Generate downloadable .docx / .xlsx / .pptx / .pdf / chart artifacts when requested
-      const requestedExports = detectRequestedExportFormats(basePrompt);
-      if (requestedExports.length) {
-        Promise.all(requestedExports.map(kind => generateExportArtifact(kind, sessionTitle || basePrompt.slice(0, 50), responseText).catch(() => null)))
-          .then(files => {
-            const validFiles = files.filter(Boolean);
-            if (validFiles.length) {
-              setExportArtifactsMap(prev => {
-                const next = new Map(prev);
-                next.set(assistantId, validFiles);
-                return next;
-              });
-            }
-          });
-      }
           if (isRequestCurrent()) setMessages(finalMessages);
           if (currentUser?.uid) firestoreService.saveChatSession(currentUser.uid, sessionId, { id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), pending: false, generationState: 'complete' }).catch(() => {});
           if (isRequestCurrent()) onUpdateSession?.({ id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), pending: false, generationState: 'complete' });
@@ -1839,6 +1829,22 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       thinkingSteps = thinkingSteps.map(step => step.status === 'running' ? { ...step, status: 'done' } : step);
       let rawResponseText = result.text || streamedText || 'I encountered an issue generating a response. Please try again.';
       const responseText = attachWebCitations(rawResponseText, result.sources || []);
+
+      // Generate downloadable .docx / .xlsx / .pptx / .pdf / SVG chart artifacts when requested
+      const requestedExports = detectRequestedExportFormats(basePrompt);
+      if (requestedExports.length) {
+        Promise.all(requestedExports.map(kind => generateExportArtifact(kind, sessionTitle || basePrompt.slice(0, 50), responseText).catch(() => null)))
+          .then(files => {
+            const validFiles = files.filter(Boolean);
+            if (validFiles.length) {
+              setExportArtifactsMap(prev => {
+                const next = new Map(prev);
+                next.set(assistantId, validFiles);
+                return next;
+              });
+            }
+          });
+      }
 
       const aiMsg = {
         id: assistantId,
@@ -2135,13 +2141,18 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           showModelMenu={showModelMenu}
           onToggleModelMenu={event => {
             event.stopPropagation();
+            setShowEffortMenu(false);
             setShowModelMenu(value => !value);
           }}
           onCloseModelMenu={() => setShowModelMenu(false)}
           effortLevel={effortLevel}
           onEffortChange={level => { setEffortLevel(level); try { localStorage.setItem(EFFORT_STORAGE_KEY, level); } catch {} }}
           showEffortMenu={showEffortMenu}
-          onToggleEffortMenu={event => { event.stopPropagation(); setShowEffortMenu(v => !v); }}
+          onToggleEffortMenu={event => {
+            event.stopPropagation();
+            setShowModelMenu(false);
+            setShowEffortMenu(v => !v);
+          }}
           onCloseEffortMenu={() => setShowEffortMenu(false)}
           isListening={isListening}
           onToggleListening={toggleListening}
@@ -2172,13 +2183,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         </p>
       </div>
 
-      {/* Click outside model menu */}
-      {showModelMenu && (
-        <div aria-hidden="true" className="fixed inset-0 z-40" onClick={() => setShowModelMenu(false)} />
-      )}
-      {showEffortMenu && (
-        <div aria-hidden="true" className="fixed inset-0 z-40" onClick={() => setShowEffortMenu(false)} />
-      )}
+      {/* Note: ModelSelector and EffortSelector manage outside-click closing via document listeners */}
       
       {builderArtifact && (
         <BuilderWorkspace

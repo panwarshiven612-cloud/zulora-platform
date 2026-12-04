@@ -1059,9 +1059,13 @@ async function generateChat(body, streamOptions = {}) {
   const coding = isCodeGenerationRequest({ messages: [{ role: 'user', content: latestUserPrompt }] });
   const researchMode = isResearchQuery(latestUserPrompt, requestedPreference);
   const effortTokenBudget = resolveEffortTokenBudget(effortLevel, coding || websiteBuild, researchMode);
-  const attachments = attachmentParts(body.attachments);
-  if (body.attachments?.length && !attachments.length) throw new Error('The attached image or PDF format is unsupported. Use PNG, JPEG, WebP, GIF, or PDF.');
-  const vision = attachments.length > 0;
+  const rawAttachments = Array.isArray(body?.attachments) ? body.attachments : [];
+  const videoFiles = Array.isArray(body?.videoFiles)
+    ? body.videoFiles
+    : rawAttachments.filter(att => String(att?.mimeType || att?.type || '').toLowerCase().startsWith('video/'));
+  const attachments = attachmentParts(rawAttachments);
+  if (rawAttachments.length && !attachments.length) throw new Error('The attached image or PDF format is unsupported. Use PNG, JPEG, WebP, GIF, or PDF.');
+  const vision = attachments.length > 0 || videoFiles.length > 0;
 
   // Smart Auto Web Search & Real-World Image Discovery (blocks casual greetings/math automatically)
   const searchIntent = classifySearchIntent(latestUserPrompt, {

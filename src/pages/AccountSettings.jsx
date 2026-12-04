@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   User, Mail, Shield, Trash2, AlertTriangle, CheckCircle2,
   ChevronLeft, Crown, BarChart3, Lock, Download, X, Phone, Save, Brain, Plus,

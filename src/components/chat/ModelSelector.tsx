@@ -41,6 +41,15 @@ export const MANUAL_OPTIONS: ModelOption[] = [
     badge: '65k Tokens'
   },
   {
+    id: 'gemini-3.6-flash',
+    label: 'Gemini 3.6 Flash',
+    shortLabel: 'Gemini 3.6',
+    description: 'Balanced multimodal speed and strong coding/reasoning quality',
+    icon: Zap,
+    color: 'text-cyan-500',
+    badge: 'Balanced'
+  },
+  {
     id: 'gemini-3.5-flash-lite',
     label: 'Gemini 3.5 Flash Lite',
     shortLabel: 'Flash Lite',
@@ -113,7 +122,8 @@ export default function ModelSelector({
     const cur = raw.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
     if (cur === 'auto' || cur === 'zulora auto') return 'auto';
     if (cur === 'gemini 3.8 flash' || cur === 'gemini 3.8' || cur === 'gemini' || cur === 'gemini-3.8-flash' || cur === 'think' || cur === 'pro' || cur === 'deep research') return 'gemini-3.8-flash';
-    if (cur === 'gemini 3.5 flash lite' || cur === 'gemini 3.5' || cur === 'flash lite' || cur === 'gemini lite' || cur === 'gemini-3.5-flash-lite' || cur === 'lite') return 'gemini-3.5-flash-lite';
+    if (cur === 'gemini 3.6 flash' || cur === 'gemini 3.6' || cur === 'gemini-3.6-flash') return 'gemini-3.6-flash';
+    if (cur === 'gemini 3.5 flash lite' || cur === 'gemini 3.5 flash' || cur === 'gemini 3.5' || cur === 'flash lite' || cur === 'gemini lite' || cur === 'gemini-3.5-flash-lite' || cur === 'lite') return 'gemini-3.5-flash-lite';
     if (cur === 'groq' || cur === 'groq lpu' || cur === 'zulora lpu speed' || cur === 'zulora lpu') return 'groq';
     if (cur === 'openrouter' || cur === 'openrouter multi provider' || cur === 'openrouter multi-provider') return 'openrouter';
     return cur || 'auto';
@@ -146,11 +156,7 @@ export default function ModelSelector({
         aria-checked={isSelected}
         key={model.id}
         onClick={(e) => handleSelect(model.id, e)}
-        onTouchEnd={(e) => {
-          e.preventDefault();
-          handleSelect(model.id, e);
-        }}
-        className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-xl text-left transition-all select-none touch-manipulation cursor-pointer ${
+        className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-xl text-left transition-all select-none touch-manipulation cursor-pointer pointer-events-auto ${
           isSelected
             ? 'bg-sky-50/90 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200/60 dark:border-sky-800/60 shadow-xs'
             : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 border border-transparent active:scale-[0.98]'
@@ -182,9 +188,8 @@ export default function ModelSelector({
         aria-haspopup="menu"
         aria-expanded={isOpen}
         aria-controls="model-selector-menu"
-        onClick={onToggle}
-        onTouchEnd={(e) => {
-          e.preventDefault();
+        onClick={(e) => {
+          e.stopPropagation();
           onToggle?.(e);
         }}
         title={`Selected Model: ${activeModel.label}`}
@@ -200,7 +205,7 @@ export default function ModelSelector({
           id="model-selector-menu"
           role="menu"
           onClick={e => e.stopPropagation()}
-          className="absolute bottom-full mb-2.5 left-0 z-50 p-1.5 w-[min(20rem,calc(100vw-2rem))] max-h-[min(65vh,26rem)] overflow-y-auto rounded-2xl border border-slate-200/90 dark:border-slate-700/80 bg-white/95 dark:bg-slate-900/95 shadow-2xl backdrop-blur-2xl animate-scale-in space-y-1"
+          className="absolute bottom-full mb-2.5 left-0 z-[90] pointer-events-auto p-1.5 w-[min(20rem,calc(100vw-2rem))] max-h-[min(65vh,26rem)] overflow-y-auto rounded-2xl border border-slate-200/90 dark:border-slate-700/80 bg-white/95 dark:bg-slate-900/95 shadow-2xl backdrop-blur-2xl animate-scale-in space-y-1"
         >
           {/* Section 1: Auto Mode */}
           <div className="px-2 py-1 flex items-center justify-between">
