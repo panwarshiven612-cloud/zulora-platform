@@ -1,11 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { PrismLight as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import markup from 'react-syntax-highlighter/dist/esm/languages/prism/markup';
 import javascript from 'react-syntax-highlighter/dist/esm/languages/prism/javascript';
 import css from 'react-syntax-highlighter/dist/esm/languages/prism/css';
-import { Check, Code2, Columns2, Copy, Download, Eye, Maximize2, Monitor, Smartphone, Tablet, X } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, Code2, Columns2, Copy, Download, Eye, Maximize2, Monitor, Smartphone, Tablet, X } from 'lucide-react';
 import { preparePreviewDocument } from '../services/previewDocument';
 
 SyntaxHighlighter.registerLanguage('markup', markup);
@@ -20,13 +20,19 @@ const LANGUAGE_CONFIG = {
   svg: { highlighter: 'markup', filename: 'graphic.svg' }
 };
 
+function injectRuntimeVerifier(htmlDoc) {
+  const verifierScript = `<script>(function(){window.addEventListener('error',function(e){try{window.parent.postMessage({zuloraSandboxError:String(e.message||'Runtime error')},'*');}catch(_){}});window.addEventListener('unhandledrejection',function(e){try{window.parent.postMessage({zuloraSandboxError:String((e.reason&&e.reason.message)||e.reason||'Unhandled rejection')},'*');}catch(_){}});window.addEventListener('load',function(){try{window.parent.postMessage({zuloraSandboxReady:true},'*');}catch(_){}});})();</script>`;
+  if (/<\/body>/i.test(htmlDoc)) return htmlDoc.replace(/<\/body>/i, `${verifierScript}</body>`);
+  return `${htmlDoc}${verifierScript}`;
+}
+
 function createPreview(code, language) {
-  if (language === 'html' || language === 'svg') return preparePreviewDocument(code);
+  if (language === 'html' || language === 'svg') return injectRuntimeVerifier(preparePreviewDocument(code));
   if (language === 'css') {
-    return preparePreviewDocument(`<!doctype html><html><head><style>body{margin:0;min-height:100vh;padding:2rem;box-sizing:border-box;font:15px system-ui;background:#0b1120;color:#e2e8f0}.preview-sample{max-width:520px;margin:2rem auto;padding:2rem;border:1px solid #ffffff22;border-radius:24px;background:#ffffff0d;backdrop-filter:blur(18px)}${code}</style></head><body><main class="preview-sample"><h1>Style preview</h1><p>This sample shows the CSS from the code block.</p><button>Example action</button></main></body></html>`);
+    return injectRuntimeVerifier(preparePreviewDocument(`<!doctype html><html><head><style>body{margin:0;min-height:100vh;padding:2rem;box-sizing:border-box;font:15px system-ui;background:#0b1120;color:#e2e8f0}.preview-sample{max-width:520px;margin:2rem auto;padding:2rem;border:1px solid #ffffff22;border-radius:24px;background:#ffffff0d;backdrop-filter:blur(18px)}${code}</style></head><body><main class="preview-sample"><h1>Style preview</h1><p>This sample shows the CSS from the code block.</p><button>Example action</button></main></body></html>`));
   }
   const safeScript = code.replace(/<\/script/gi, '<\\/script');
-  return preparePreviewDocument(`<!doctype html><html><head><style>body{margin:0;min-height:100vh;padding:2rem;box-sizing:border-box;font:15px system-ui;background:#0b1120;color:#e2e8f0}#app{max-width:720px;margin:auto;padding:2rem;border:1px solid #ffffff22;border-radius:24px;background:#ffffff0d}</style></head><body><main id="app"><h1>JavaScript preview</h1><p>Script output appears in this sandbox.</p></main><script>${safeScript}\n</script></body></html>`);
+  return injectRuntimeVerifier(preparePreviewDocument(`<!doctype html><html><head><style>body{margin:0;min-height:100vh;padding:2rem;box-sizing:border-box;font:15px system-ui;background:#0b1120;color:#e2e8f0}#app{max-width:720px;margin:auto;padding:2rem;border:1px solid #ffffff22;border-radius:24px;background:#ffffff0d}</style></head><body><main id="app"><h1>JavaScript preview</h1><p>Script output appears in this sandbox.</p></main><script>${safeScript}\n</script></body></html>`));
 }
 
 function CodeView({ code, language, maxHeightClass = 'max-h-[min(65vh,620px)]' }) {
@@ -60,8 +66,32 @@ export default function CodeArtifactRunner({ code, language = 'html', defaultTab
   const [viewport, setViewport] = useState('desktop');
   const [copied, setCopied] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [sandboxErrors, setSandboxErrors] = useState([]);
+  const [sandboxVerified, setSandboxVerified] = useState(false);
+  const inlineIframeRef = useRef(null);
+  const fullscreenIframeRef = useRef(null);
   const srcDoc = useMemo(() => createPreview(code, normalizedLanguage), [code, normalizedLanguage]);
   const filename = LANGUAGE_CONFIG[normalizedLanguage]?.filename || 'artifact.html';
+
+  useEffect(() => {
+    setSandboxErrors([]);
+    setSandboxVerified(false);
+  }, [srcDoc]);
+
+  useEffect(() => {
+    const onMessage = event => {
+      const fromOwnFrame = (inlineIframeRef.current && event.source === inlineIframeRef.current.contentWindow)
+        || (fullscreenIframeRef.current && event.source === fullscreenIframeRef.current.contentWindow);
+      if (!fromOwnFrame) return;
+      if (event.data?.zuloraSandboxError) {
+        setSandboxErrors(prev => prev.includes(event.data.zuloraSandboxError) ? prev : [...prev.slice(-4), String(event.data.zuloraSandboxError)]);
+      } else if (event.data?.zuloraSandboxReady) {
+        setSandboxVerified(true);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
 
   const copyCode = async () => {
     try {
@@ -97,6 +127,7 @@ export default function CodeArtifactRunner({ code, language = 'html', defaultTab
   const preview = (expanded = false) => (
     <div className="w-full overflow-x-auto bg-[#0b1120]">
       <iframe
+        ref={expanded ? fullscreenIframeRef : inlineIframeRef}
         title={`${normalizedLanguage.toUpperCase()} sandbox preview`}
         srcDoc={srcDoc}
         sandbox="allow-scripts"
@@ -183,8 +214,19 @@ export default function CodeArtifactRunner({ code, language = 'html', defaultTab
         </div>
       )}
 
-      <div className="flex items-center justify-between border-t border-slate-200/80 px-3 py-1.5 text-[10px] text-slate-400 dark:border-slate-800">
-        <span>{filename}</span><span>Interactive Sandbox</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 px-3 py-1.5 text-[10px] text-slate-400 dark:border-slate-800">
+        <span>{filename}</span>
+        {sandboxErrors.length > 0 ? (
+          <span className="inline-flex items-center gap-1 font-medium text-amber-500" title={sandboxErrors.join(' | ')}>
+            <AlertTriangle className="h-3 w-3" /> {sandboxErrors.length} runtime warning{sandboxErrors.length > 1 ? 's' : ''}
+          </span>
+        ) : sandboxVerified ? (
+          <span className="inline-flex items-center gap-1 font-medium text-emerald-500">
+            <CheckCircle2 className="h-3 w-3" /> Sandbox verified · 0 errors
+          </span>
+        ) : (
+          <span>Interactive Sandbox</span>
+        )}
       </div>
 
       {fullscreenOverlay}

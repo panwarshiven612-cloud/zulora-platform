@@ -100,9 +100,13 @@ export default function DiagramViewer({ code, language = 'svg', title }: Diagram
   const isSvg = normalizedLang === 'svg' || (/^<svg[\s>]/i.test(code.trim()) && !/<html/i.test(code));
 
   const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [panMode, setPanMode] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [frameHeight, setFrameHeight] = useState(340);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const dragStartRef = useRef<{ x: number; y: number; originX: number; originY: number } | null>(null);
 
   const srcDoc = useMemo(() => buildDiagramDocument(code, isSvg), [code, isSvg]);
 
@@ -133,9 +137,41 @@ export default function DiagramViewer({ code, language = 'svg', title }: Diagram
     };
   }, [fullscreen]);
 
-  const zoomIn = () => setZoom(z => Math.min(2.4, Number((z + 0.25).toFixed(2))));
-  const zoomOut = () => setZoom(z => Math.max(0.6, Number((z - 0.25).toFixed(2))));
-  const resetZoom = () => setZoom(1);
+  const zoomIn = () => setZoom(z => Math.min(2.8, Number((z + 0.25).toFixed(2))));
+  const zoomOut = () => setZoom(z => Math.max(0.5, Number((z - 0.25).toFixed(2))));
+  const resetZoom = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const handleFullscreenWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!e.ctrlKey && !e.metaKey && !panMode) return;
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.15 : -0.15;
+    setZoom(z => Math.max(0.5, Math.min(2.8, Number((z + delta).toFixed(2)))));
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!panMode && zoom <= 1) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    setIsDragging(true);
+    dragStartRef.current = { x: e.clientX, y: e.clientY, originX: pan.x, originY: pan.y };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDragging || !dragStartRef.current) return;
+    setPan({
+      x: dragStartRef.current.originX + (e.clientX - dragStartRef.current.x),
+      y: dragStartRef.current.originY + (e.clientY - dragStartRef.current.y),
+    });
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDragging) return;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    setIsDragging(false);
+    dragStartRef.current = null;
+  };
 
   const fullscreenModal = fullscreen && typeof document !== 'undefined'
     ? createPortal(
@@ -150,15 +186,26 @@ export default function DiagramViewer({ code, language = 'svg', title }: Diagram
           className="flex h-[92dvh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-white shadow-2xl"
           onClick={e => e.stopPropagation()}
         >
-          <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-800">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-800">
             <span className="truncate">{title || 'Diagram View'}</span>
             <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPanMode(v => !v)}
+                title={panMode ? 'Disable drag-to-pan' : 'Enable drag-to-pan'}
+                className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition ${panMode || zoom > 1 ? 'bg-sky-100 text-sky-700' : 'text-slate-600 hover:bg-slate-200'}`}
+              >
+                {panMode || zoom > 1 ? 'Pan Ready' : 'Pan'}
+              </button>
               <button type="button" onClick={zoomOut} className="rounded-lg p-1.5 hover:bg-slate-200" aria-label="Zoom out">
                 <ZoomOut className="h-4 w-4" />
               </button>
               <span className="px-1.5 tabular-nums">{Math.round(zoom * 100)}%</span>
               <button type="button" onClick={zoomIn} className="rounded-lg p-1.5 hover:bg-slate-200" aria-label="Zoom in">
                 <ZoomIn className="h-4 w-4" />
+              </button>
+              <button type="button" onClick={resetZoom} className="rounded-lg px-1.5 py-1 text-[11px] hover:bg-slate-200" aria-label="Fit screen">
+                Fit
               </button>
               <button type="button" onClick={resetZoom} className="rounded-lg p-1.5 hover:bg-slate-200" aria-label="Reset zoom">
                 <RotateCcw className="h-4 w-4" />
@@ -173,8 +220,23 @@ export default function DiagramViewer({ code, language = 'svg', title }: Diagram
               </button>
             </div>
           </div>
-          {/* Fullscreen body: scroll container with explicit scaled dimensions so zoomed diagrams never clip */}
-          <div className="min-h-0 flex-1 overflow-auto bg-white p-2 sm:p-4">
+          {/* Fullscreen body: scroll container + drag-to-pan surface + scaled diagram viewport */}
+          <div
+            className="relative min-h-0 flex-1 overflow-auto bg-white p-2 sm:p-4 select-none"
+            onWheel={handleFullscreenWheel}
+            onDoubleClick={resetZoom}
+          >
+            {(panMode || zoom > 1) && (
+              <div
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerCancel={handlePointerUp}
+                title="Drag to pan diagram · Double-click to reset"
+                className={`fixed-pan-overlay absolute inset-0 z-10 ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+                style={{ touchAction: 'none' }}
+              />
+            )}
             <div
               style={{
                 width: zoom > 1 ? `${Math.round(zoom * 100)}%` : '100%',
@@ -184,7 +246,7 @@ export default function DiagramViewer({ code, language = 'svg', title }: Diagram
             >
               <div
                 style={{
-                  transform: `scale(${zoom})`,
+                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
                   transformOrigin: zoom >= 1 ? 'top left' : 'top center',
                   width: zoom > 1 ? `${(100 / zoom).toFixed(4)}%` : '100%',
                   height: zoom > 1 ? `${(100 / zoom).toFixed(4)}%` : '100%',

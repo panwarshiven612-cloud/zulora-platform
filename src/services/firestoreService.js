@@ -240,7 +240,6 @@ export const firestoreService = {
     if (!uid) return [];
     const key = `zulora_studio_projects_${uid}`;
     const local = readLocalList(key);
-    if (local.length || hasLocalCache(key)) return newestFirst(local);
     try {
       const snapshot = await getDocs(query(collection(db, 'users', uid, 'studio_projects'), orderBy('updatedAt', 'desc'), limit(MAX_HISTORY_ITEMS)));
       const legacySnapshot = snapshot.empty
@@ -255,11 +254,11 @@ export const firestoreService = {
         }
       });
       const projects = newestFirst([...merged.values()]);
-      localStorage.setItem(key, JSON.stringify(projects));
+      try { localStorage.setItem(key, JSON.stringify(projects)); } catch { /* quota */ }
       return projects;
     } catch (error) {
       console.warn('Firestore studio project list fallback to LocalStorage:', error.message);
-      return local.sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
+      return newestFirst(local);
     }
   },
 
@@ -328,7 +327,6 @@ export const firestoreService = {
     if (!uid) return [];
     const key = `zulora_code_projects_${uid}`;
     const local = readLocalList(key);
-    if (local.length || hasLocalCache(key)) return newestFirst(local);
     try {
       const codeSnapshot = await getDocs(query(collection(db, 'users', uid, 'code_projects'), orderBy('updatedAt', 'desc'), limit(MAX_HISTORY_ITEMS)));
       const studioSnapshot = codeSnapshot.empty
@@ -482,20 +480,7 @@ export const firestoreService = {
   async getUserHistory(uid, maxItems = MAX_HISTORY_ITEMS) {
     if (!uid) return [];
     const cappedLimit = Math.max(1, Math.min(MAX_HISTORY_ITEMS, Number(maxItems) || MAX_HISTORY_ITEMS));
-    const sessionCache = readSessionUserHistory(uid);
-    if (sessionCache) return sessionCache.slice(0, cappedLimit);
     const local = readUserHistory(uid);
-    let historyCacheExists = false;
-    try {
-      const parsed = JSON.parse(localStorage.getItem(USER_HISTORY_STORAGE_KEY) || '{}');
-      historyCacheExists = Array.isArray(parsed) || Object.prototype.hasOwnProperty.call(parsed, uid);
-    } catch { /* fetch history when the cache is malformed */ }
-    if (local.length || historyCacheExists) {
-      const orderedLocal = local.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
-      const history = orderedLocal.slice(0, cappedLimit);
-      writeSessionUserHistory(uid, orderedLocal);
-      return history;
-    }
     try {
       const activityRef = collection(db, 'users', uid, 'search_vault');
       const snapshot = await getDocs(query(activityRef, orderBy('createdAt', 'desc'), limit(MAX_HISTORY_ITEMS)));
@@ -508,6 +493,8 @@ export const firestoreService = {
       return history.slice(0, cappedLimit);
     } catch (error) {
       console.warn('Firestore history fallback to LocalStorage:', error.message);
+      const sessionCache = readSessionUserHistory(uid);
+      if (sessionCache?.length) return sessionCache.slice(0, cappedLimit);
       const history = local.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)).slice(0, cappedLimit);
       writeSessionUserHistory(uid, history);
       return history;
@@ -1206,12 +1193,20 @@ export const firestoreService = {
           const raw = { id: docSnap.id, ...docSnap.data() };
           return normalizeChatSession(raw);
         });
-        // Merge with localStorage so local-only (unsaved) sessions aren't lost
+        // Keep only pending or very recent (<30s) unsynced local drafts so cross-device deletions sync cleanly
+        const now = Date.now();
         const localSessions = readLocalList(localKey).map(normalizeChatSession);
-        const merged = new Map(localSessions.map(s => [s.id, s]));
-        remoteSessions.forEach(s => {
-          const cached = merged.get(s.id);
-          merged.set(s.id, cached && Number(cached.updatedAt) > Number(s.updatedAt) ? { ...s, ...cached } : s);
+        const merged = new Map();
+        remoteSessions.forEach(s => merged.set(s.id, s));
+        localSessions.forEach(s => {
+          const remote = merged.get(s.id);
+          if (remote) {
+            if (Number(s.updatedAt || 0) > Number(remote.updatedAt || 0) && (s.pending || now - Number(s.updatedAt || 0) < 30_000)) {
+              merged.set(s.id, { ...remote, ...s });
+            }
+          } else if (s.pending || now - Number(s.updatedAt || 0) < 30_000) {
+            merged.set(s.id, s);
+          }
         });
         const sessions = newestFirst([...merged.values()]);
         // Persist back to localStorage so next cold-load is instant

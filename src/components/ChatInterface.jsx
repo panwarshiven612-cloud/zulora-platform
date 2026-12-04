@@ -1653,12 +1653,18 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         }
       );
 
-      const result = (codeGenerationRequest || isVideoGenIntent(basePrompt))
-        ? await backgroundTaskManager.runTracked('code', `Generating interactive build: ${basePrompt.slice(0, 64)}`, updateProgress => {
-          updateCodeTaskProgress = updateProgress;
-          updateCodeTaskProgress(2);
-          return generateModelResponse();
-        }).promise
+      const result = (!simpleQuery)
+        ? await backgroundTaskManager.runTracked(
+            codeGenerationRequest || isVideoGenIntent(basePrompt) ? 'code' : 'generation',
+            codeGenerationRequest || isVideoGenIntent(basePrompt)
+              ? `Building interactive output: ${basePrompt.slice(0, 56)}`
+              : `Processing request: ${basePrompt.slice(0, 56)}`,
+            updateProgress => {
+              updateCodeTaskProgress = updateProgress;
+              updateCodeTaskProgress(2);
+              return generateModelResponse();
+            }
+          ).promise
         : await generateModelResponse();
       await drainTypewriter();
 
