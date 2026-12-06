@@ -18,35 +18,36 @@ function sendError(res, status, message, type = 'invalid_request_error', code = 
 }
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-
-  if (req.method === 'OPTIONS') {
-    return res.status(204).end();
-  }
-  if (req.method !== 'POST') {
-    return sendError(res, 405, 'Method not allowed. Use POST /api/v1/chat/completions.');
-  }
-
-  const authHeader = String(req.headers.authorization || '');
-  const match = authHeader.match(/^Bearer\s+(zl_live_[A-Za-z0-9_]+)$/i);
-  if (!match?.[1]) {
-    return sendError(res, 401, 'Missing or invalid Zulora API key. Pass Authorization: Bearer zl_live_...', 'authentication_error', 'missing_api_key');
-  }
-
-  let body = req.body || {};
-  if (typeof body === 'string') {
-    try { body = JSON.parse(body); }
-    catch { return sendError(res, 400, 'Malformed JSON request payload.'); }
-  }
-
-  let ctx;
   try {
-    ctx = await executeGatewayChat({ rawKey: match[1], body });
-  } catch (err) {
-    return sendError(res, err?.status || 401, err?.message || 'API gateway request rejected.', err?.status === 401 ? 'authentication_error' : 'rate_limit_error', err?.code || null, err?.retryAfter || null);
-  }
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    if (req.method !== 'POST') {
+      return sendError(res, 405, 'Method not allowed. Use POST /api/v1/chat/completions.');
+    }
+
+    const authHeader = String(req.headers.authorization || '');
+    const match = authHeader.match(/^Bearer\s+(zl_live_[A-Za-z0-9_]+)$/i);
+    if (!match?.[1]) {
+      return sendError(res, 401, 'Missing or invalid Zulora API key. Pass Authorization: Bearer zl_live_...', 'authentication_error', 'missing_api_key');
+    }
+
+    let body = req.body || {};
+    if (typeof body === 'string') {
+      try { body = JSON.parse(body); }
+      catch { return sendError(res, 400, 'Malformed JSON request payload.'); }
+    }
+
+    let ctx;
+    try {
+      ctx = await executeGatewayChat({ rawKey: match[1], body });
+    } catch (err) {
+      return sendError(res, err?.status || 401, err?.message || 'API gateway request rejected.', err?.status === 401 ? 'authentication_error' : 'rate_limit_error', err?.code || null, err?.retryAfter || null);
+    }
 
   const completionId = `chatcmpl-zl-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
   const created = Math.floor(Date.now() / 1000);
@@ -123,5 +124,9 @@ export default async function handler(req, res) {
     });
   } catch (err) {
     return sendError(res, err?.status || 503, err?.message || 'Zulora API inference failed.', 'server_error');
+  }
+  } catch (outerErr) {
+    console.error('[v1-chat-completions] Unexpected error:', outerErr);
+    return sendError(res, outerErr?.status || 500, outerErr?.message || 'Internal API gateway error.', 'server_error');
   }
 }

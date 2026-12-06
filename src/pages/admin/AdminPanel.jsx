@@ -1485,6 +1485,21 @@ function ApiGatewayTelemetryTab() {
   const [busyId, setBusyId] = useState('');
   const [expandedUid, setExpandedUid] = useState('');
 
+  const parseJsonSafe = async (res, fallbackMsg) => {
+    const rawText = await res.text().catch(() => '');
+    let data = null;
+    if (rawText) {
+      try { data = JSON.parse(rawText); } catch { data = null; }
+    }
+    if (!res.ok || !data?.ok) {
+      const msg = (data && (data.error || data.message))
+        || (rawText && !rawText.trim().startsWith('<') ? rawText.trim().slice(0, 220) : '')
+        || `${fallbackMsg} (HTTP ${res.status})`;
+      throw new Error(msg);
+    }
+    return data;
+  };
+
   const loadOverview = useCallback(async () => {
     if (!currentUser) return;
     setLoading(true);
@@ -1494,10 +1509,7 @@ function ApiGatewayTelemetryTab() {
       const res = await fetch('/api/api-keys?admin=1', {
         headers: { Authorization: `Bearer ${token}` }
       });
-      const json = await res.json();
-      if (!res.ok || !json?.ok) {
-        throw new Error(json?.error || 'Failed to load API gateway overview.');
-      }
+      const json = await parseJsonSafe(res, 'Failed to load API gateway overview');
       setOverview(json);
     } catch (err) {
       setError(err?.message || 'Unable to load API gateway telemetry.');
@@ -1525,10 +1537,7 @@ function ApiGatewayTelemetryTab() {
         },
         body: JSON.stringify({ admin: true, action, ...payload })
       });
-      const json = await res.json();
-      if (!res.ok || !json?.ok) {
-        throw new Error(json?.error || `Failed to run ${action}`);
-      }
+      await parseJsonSafe(res, `Failed to run ${action}`);
       await loadOverview();
     } catch (err) {
       setError(err?.message || `Action ${action} failed`);

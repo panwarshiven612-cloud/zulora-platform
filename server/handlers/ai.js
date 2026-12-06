@@ -154,13 +154,34 @@ const safeProviderFailure = message => /(?:Gemini|Groq|Cerebras|OpenRouter|Mistr
   : String(message || 'The response could not be completed. Please try again.');
 
 function firestoreAdminCredentials() {
-  const serviceAccountValue = process.env.FIREBASE_SERVICE_ACCOUNT || process.env.FIREBASE_ADMIN_KEY || '';
+  const serviceAccountValue = String(
+    process.env.FIREBASE_SERVICE_ACCOUNT ||
+    process.env.FIREBASE_ADMIN_KEY ||
+    process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON ||
+    ''
+  ).trim().replace(/^(['"])([\s\S]*)\1$/, '$2');
   let serviceAccount = {};
-  try { serviceAccount = JSON.parse(serviceAccountValue); }
-  catch { /* The admin key may be supplied as a separate PEM value. */ }
-  const email = process.env.FIREBASE_ADMIN_CLIENT_EMAIL || process.env.FIREBASE_CLIENT_EMAIL || serviceAccount.client_email;
-  const rawPrivateKey = process.env.FIREBASE_ADMIN_PRIVATE_KEY || process.env.FIREBASE_PRIVATE_KEY || serviceAccount.private_key ||
-    (serviceAccountValue.includes('BEGIN PRIVATE KEY') ? serviceAccountValue : '');
+  if (serviceAccountValue) {
+    try { serviceAccount = JSON.parse(serviceAccountValue); }
+    catch {
+      if (!serviceAccountValue.startsWith('{') && !serviceAccountValue.includes('BEGIN PRIVATE KEY')) {
+        try { serviceAccount = JSON.parse(Buffer.from(serviceAccountValue, 'base64').toString('utf8')); }
+        catch { /* ignore non-JSON */ }
+      }
+    }
+  }
+  const email = String(
+    process.env.FIREBASE_ADMIN_CLIENT_EMAIL ||
+    process.env.FIREBASE_CLIENT_EMAIL ||
+    serviceAccount.client_email ||
+    ''
+  ).trim().replace(/^(['"])([\s\S]*)\1$/, '$2');
+  const rawPrivateKey = String(
+    process.env.FIREBASE_ADMIN_PRIVATE_KEY ||
+    process.env.FIREBASE_PRIVATE_KEY ||
+    serviceAccount.private_key ||
+    (serviceAccountValue.includes('BEGIN PRIVATE KEY') ? serviceAccountValue : '')
+  ).trim().replace(/^(['"])([\s\S]*)\1$/, '$2');
   const privateKey = rawPrivateKey.replace(/\\n/g, '\n');
   return email && privateKey ? { email, privateKey } : null;
 }
@@ -210,7 +231,7 @@ async function firebaseCertificates(forceRefresh = false) {
   return certificates;
 }
 
-export async function verifyUser(req) {
+export async function verifyUserClaims(req) {
   const token = bearer(req);
   if (!token) return null;
   const [encodedHeader, encodedPayload, encodedSignature, extra] = token.split('.');
@@ -247,7 +268,17 @@ export async function verifyUser(req) {
     createPublicKey(certificate),
     Buffer.from(encodedSignature, 'base64url')
   );
-  return valid ? claims.sub : null;
+  if (!valid) return null;
+  return {
+    uid: claims.sub,
+    email: typeof claims.email === 'string' ? claims.email : '',
+    displayName: typeof claims.name === 'string' ? claims.name : ''
+  };
+}
+
+export async function verifyUser(req) {
+  const verified = await verifyUserClaims(req);
+  return verified ? verified.uid : null;
 }
 
 export const firestoreRoot = () => {
@@ -363,7 +394,10 @@ function tokenUsageState(profile, now = Date.now()) {
 async function readTokenUsageState(uid) {
   const token = await firestoreAccessToken();
   const { profile, error } = await readUsageProfile(uid, token);
-  if (error) throw new Error(error);
+  if (error) {
+    // Gracefully return initialized free-tier state when a user's profile doc has not been created yet
+    return tokenUsageState({ usage: {}, planTier: 'free' });
+  }
   return tokenUsageState(profile);
 }
 

@@ -50,6 +50,26 @@ export default function DeveloperApiPortal() {
     return currentUser.getIdToken();
   }, [currentUser]);
 
+  const parseApiResponse = useCallback(async (res: Response, fallbackMessage: string) => {
+    const rawText = await res.text().catch(() => '');
+    let data: any = null;
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = null;
+      }
+    }
+    if (!res.ok || !data?.ok) {
+      const serverMsg =
+        (data && typeof data === 'object' && (data.error || data.message)) ||
+        (rawText && !rawText.trim().startsWith('<') ? rawText.trim().slice(0, 220) : '') ||
+        `${fallbackMessage} (HTTP ${res.status})`;
+      throw new Error(serverMsg);
+    }
+    return data;
+  }, []);
+
   const fetchKeys = useCallback(async () => {
     if (!currentUser) {
       setLoading(false);
@@ -64,17 +84,14 @@ export default function DeveloperApiPortal() {
           Authorization: `Bearer ${token}`
         }
       });
-      const json = await res.json();
-      if (!res.ok || !json?.ok) {
-        throw new Error(json?.error || 'Failed to load API keys');
-      }
+      const json = await parseApiResponse(res, 'Failed to load API keys');
       setData(json);
     } catch (err: any) {
       setError(err?.message || 'Unable to fetch developer API keys');
     } finally {
       setLoading(false);
     }
-  }, [currentUser, getToken]);
+  }, [currentUser, getToken, parseApiResponse]);
 
   useEffect(() => {
     fetchKeys();
@@ -111,10 +128,7 @@ export default function DeveloperApiPortal() {
           label
         })
       });
-      const json = await res.json();
-      if (!res.ok || !json?.ok) {
-        throw new Error(json?.error || 'Failed to create API key');
-      }
+      const json = await parseApiResponse(res, 'Failed to create API key');
       if (json.apiKey) {
         setRevealedSecret({
           label: json.label || label,
@@ -147,10 +161,7 @@ export default function DeveloperApiPortal() {
           isActive: action === 'activate'
         })
       });
-      const json = await res.json();
-      if (!res.ok || !json?.ok) {
-        throw new Error(json?.error || `Failed to ${action} API key`);
-      }
+      await parseApiResponse(res, `Failed to ${action} API key`);
       await fetchKeys();
     } catch (err: any) {
       setError(err?.message || `Unable to ${action} key`);
@@ -172,10 +183,7 @@ export default function DeveloperApiPortal() {
           Authorization: `Bearer ${token}`
         }
       });
-      const json = await res.json();
-      if (!res.ok || !json?.ok) {
-        throw new Error(json?.error || 'Failed to delete API key');
-      }
+      await parseApiResponse(res, 'Failed to delete API key');
       await fetchKeys();
     } catch (err: any) {
       setError(err?.message || 'Unable to delete API key');

@@ -83,14 +83,27 @@ function normalizeLegacyAction(req, route) {
 }
 
 export default async function handler(req, res) {
-  const route = routePath(req);
-  let target = ROUTES[route];
-  if (!target) {
-    if (route.startsWith('video-render/')) target = videoRenderHandler;
-    else if (route.startsWith('media/download/')) target = mediaDownloadHandler;
-  }
-  if (!target) return res.status(404).json({ error: 'API route not found.' });
+  try {
+    const route = routePath(req);
+    let target = ROUTES[route];
+    if (!target) {
+      if (route.startsWith('video-render/')) target = videoRenderHandler;
+      else if (route.startsWith('media/download/')) target = mediaDownloadHandler;
+    }
+    if (!target) return res.status(404).json({ error: 'API route not found.' });
 
-  normalizeLegacyAction(req, route);
-  return target(req, res);
+    normalizeLegacyAction(req, route);
+    return await target(req, res);
+  } catch (error) {
+    console.error('[api/index] Unhandled route error:', error);
+    if (!res.destroyed && !res.writableEnded) {
+      const status = Number.isInteger(error?.status) && error.status >= 400 && error.status < 600
+        ? error.status
+        : 500;
+      res.setHeader('Content-Type', 'application/json');
+      return res.status(status).json({
+        error: error?.message || 'Internal server error.'
+      });
+    }
+  }
 }

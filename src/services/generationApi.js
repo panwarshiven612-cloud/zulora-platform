@@ -1,5 +1,15 @@
 import { firestoreService } from './firestoreService';
 
+async function readJsonSafe(response) {
+  const rawText = await response.text().catch(() => '');
+  if (!rawText) return {};
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    return rawText && !rawText.trim().startsWith('<') ? { error: rawText.trim().slice(0, 220) } : {};
+  }
+}
+
 export class GenerationApiError extends Error {
   constructor(message, status, payload = {}) {
     super(message);
@@ -51,7 +61,7 @@ export async function requestGeneration(action, payload, currentUser, endpoint =
   const contentType = response.headers.get('content-type') || '';
   if (!contentType.includes('application/json') || response.status === 404) return null;
 
-  const data = await response.json().catch(() => ({}));
+  const data = await readJsonSafe(response);
   if (!response.ok) {
     throw new GenerationApiError(data.error || `Generation request failed (HTTP ${response.status}).`, response.status, data);
   }
@@ -69,8 +79,8 @@ export async function requestLimits(currentUser) {
   try {
     const response = await fetch('/api/limits', { cache: 'no-store', headers: { Authorization: `Bearer ${token}` } });
     if (response.status === 404) return null;
-    const data = await response.json().catch(() => ({}));
-    return response.ok ? data.usage || null : null;
+    const data = await readJsonSafe(response);
+    return response.ok ? data?.usage || null : null;
   } catch { return null; }
 }
 
@@ -92,7 +102,7 @@ export async function requestConnectorModel(payload, currentUser, signal) {
     return null;
   }
   if (response.status === 404) return null;
-  const data = await response.json().catch(() => ({}));
+  const data = await readJsonSafe(response);
   if (!response.ok) throw new GenerationApiError(data.error || 'The connector model request failed.', response.status, data);
   return data;
 }

@@ -15,25 +15,38 @@ import {
 } from './apiKeysStore.js';
 
 function respond(res, status, payload) {
-  if (!res.destroyed && !res.writableEnded) res.status(status).json(payload);
+  if (!res.destroyed && !res.writableEnded) {
+    res.setHeader('Content-Type', 'application/json');
+    res.status(status).json(payload);
+  }
 }
 
 export default async function handler(req, res) {
-  const caller = await verifyCallerUser(req);
-  if (!caller) {
-    return respond(res, 401, { error: 'Sign in required to manage Zulora API keys.' });
-  }
-
-  let body = req.body || {};
-  if (typeof body === 'string') {
-    try { body = JSON.parse(body); }
-    catch { return respond(res, 400, { error: 'Invalid JSON request body.' }); }
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Allow', 'GET, POST, PATCH, DELETE, OPTIONS');
+    return respond(res, 204, { ok: true });
   }
 
   try {
+    const caller = await verifyCallerUser(req);
+    if (!caller) {
+      return respond(res, 401, { error: 'Sign in required to manage Zulora API keys.' });
+    }
+
+    let body = req.body || {};
+    if (typeof body === 'string') {
+      try {
+        body = JSON.parse(body);
+      } catch {
+        return respond(res, 400, { error: 'Invalid JSON request body.' });
+      }
+    }
+
     const isAdminQuery = Boolean(req.query?.admin === '1' || req.query?.admin === 'true' || body.admin);
     if (isAdminQuery) {
-      if (!ADMIN_EMAILS.has(caller.email)) {
+      const callerEmail = String(caller.email || '').toLowerCase().trim();
+      if (!ADMIN_EMAILS.has(callerEmail)) {
         return respond(res, 403, { error: 'Admin access required.' });
       }
       if (req.method === 'GET') {
@@ -51,7 +64,7 @@ export default async function handler(req, res) {
     }
 
     if (req.method === 'GET') {
-      const data = await listUserApiKeysAndUsage(caller.uid);
+      const data = await listUserApiKeysAndUsage(caller.uid, caller);
       return respond(res, 200, { ok: true, ...data });
     }
 
@@ -82,10 +95,16 @@ export default async function handler(req, res) {
       return respond(res, 200, out);
     }
 
-    res.setHeader('Allow', 'GET, POST, PATCH, DELETE');
+    res.setHeader('Allow', 'GET, POST, PATCH, DELETE, OPTIONS');
     return respond(res, 405, { error: 'Method not allowed.' });
   } catch (error) {
     console.error('[api-keys] Error:', error);
-    return respond(res, error?.status || 500, { error: error?.message || 'API key operation failed.' });
+    const status = Number.isInteger(error?.status) && error.status >= 400 && error.status < 600
+      ? error.status
+      : 500;
+    return respond(res, status, {
+      error: error?.message || 'API key operation failed.',
+      ...(error?.code ? { code: error.code } : {})
+    });
   }
 }

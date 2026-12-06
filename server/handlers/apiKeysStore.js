@@ -11,7 +11,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import admin from 'firebase-admin';
 import { apiKeyPool } from './apiKeyPool.js';
-import { verifyRequestUser } from './ai.js';
+import { verifyRequestUser, verifyUserClaims } from './ai.js';
 import { smartBrowse, formatBrowseContext } from '../../src/lib/search/webBrowserCore.js';
 import { webSearch } from '../../src/services/webSearch.js';
 
@@ -67,20 +67,86 @@ export const API_MODELS = Object.freeze({
 // Per-instance RPM sliding window supplemented by Firestore persistence when available
 const rpmBuckets = new Map();
 
+function stripWrappingQuotes(value) {
+  const s = String(value || '').trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function parseServiceAccountBlob(rawValue) {
+  const raw = stripWrappingQuotes(rawValue);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') return parsed;
+  } catch { /* try base64 JSON next */ }
+  if (!raw.startsWith('{') && !raw.includes('BEGIN PRIVATE KEY')) {
+    try {
+      const decoded = Buffer.from(raw, 'base64').toString('utf8');
+      const parsed = JSON.parse(decoded);
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch { /* ignore non-JSON */ }
+  }
+  return {};
+}
+
+export function resolveFirebaseAdminConfig() {
+  const rawBlob =
+    process.env.FIREBASE_SERVICE_ACCOUNT ||
+    process.env.FIREBASE_ADMIN_KEY ||
+    process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON ||
+    '';
+  const sa = parseServiceAccountBlob(rawBlob);
+  const projectId = stripWrappingQuotes(
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    sa.project_id ||
+    'zulora-al'
+  );
+  const clientEmail = stripWrappingQuotes(
+    process.env.FIREBASE_ADMIN_CLIENT_EMAIL ||
+    process.env.FIREBASE_CLIENT_EMAIL ||
+    sa.client_email ||
+    ''
+  );
+  const rawKey =
+    process.env.FIREBASE_ADMIN_PRIVATE_KEY ||
+    process.env.FIREBASE_PRIVATE_KEY ||
+    sa.private_key ||
+    (String(rawBlob).includes('BEGIN PRIVATE KEY') ? rawBlob : '');
+  const privateKey = stripWrappingQuotes(rawKey).replace(/\\n/g, '\n');
+  return { projectId, clientEmail, privateKey };
+}
+
 export function getAdminFirestore() {
-  if (admin.apps.length === 0) {
-    const projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || 'zulora-al';
-    const clientEmail = process.env.FIREBASE_ADMIN_CLIENT_EMAIL || process.env.FIREBASE_CLIENT_EMAIL || '';
-    const privateKey = String(process.env.FIREBASE_ADMIN_PRIVATE_KEY || process.env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n');
-    if (!clientEmail || !privateKey) {
-      throw Object.assign(new Error('Server database credentials are not configured.'), { status: 503 });
+  try {
+    if (admin.apps.length > 0) {
+      return admin.app().firestore();
     }
-    admin.initializeApp({
+    const { projectId, clientEmail, privateKey } = resolveFirebaseAdminConfig();
+    if (!clientEmail || !privateKey) {
+      throw Object.assign(
+        new Error('Server database credentials are not configured. Set FIREBASE_SERVICE_ACCOUNT or FIREBASE_ADMIN_CLIENT_EMAIL / FIREBASE_ADMIN_PRIVATE_KEY.'),
+        { status: 503, code: 'database_unavailable' }
+      );
+    }
+    const app = admin.initializeApp({
       credential: admin.credential.cert({ projectId, clientEmail, privateKey }),
       projectId
     });
+    return app.firestore();
+  } catch (err) {
+    if (err?.code === 'app/duplicate-app' || String(err?.message || '').includes('already exists')) {
+      return admin.app().firestore();
+    }
+    if (err?.status) throw err;
+    throw Object.assign(
+      new Error(`Database initialization failed: ${err?.message || 'Unknown error'}`),
+      { status: 503, code: 'database_unavailable' }
+    );
   }
-  return admin.app().firestore();
 }
 
 export function hashApiKey(rawKey) {
@@ -132,13 +198,22 @@ export function checkAndRecordRpm(uid, modelId, limitPerMinute) {
   return { allowed: true, current: timestamps.length, limit: limitPerMinute };
 }
 
-export async function listUserApiKeysAndUsage(uid) {
+export async function listUserApiKeysAndUsage(uid, callerFallback = null) {
   const db = getAdminFirestore();
   const dateKey = todayUtcDate();
   const [keysSnap, usageSnap, plan] = await Promise.all([
     db.collection('api_keys').where('uid', '==', uid).get(),
     db.collection('api_key_usage').doc(`${uid}_${dateKey}`).get(),
-    getUserPlanDetails(db, uid)
+    getUserPlanDetails(db, uid).catch(() => ({
+      uid,
+      email: callerFallback?.email || '',
+      displayName: callerFallback?.displayName || '',
+      planTier: 'free',
+      isPro: false,
+      proActivatedAt: null,
+      proExpiresAt: null,
+      proDurationDays: 0
+    }))
   ]);
 
   const keys = keysSnap.docs
@@ -267,11 +342,28 @@ export async function deleteUserApiKey(uid, keyId) {
 }
 
 export async function verifyCallerUser(req) {
-  const uid = await verifyRequestUser(req).catch(() => null);
+  const claims = await verifyUserClaims(req).catch(() => null);
+  const uid = claims?.uid || (await verifyRequestUser(req).catch(() => null));
   if (!uid) return null;
-  const db = getAdminFirestore();
-  const plan = await getUserPlanDetails(db, uid);
-  return { uid, ...plan };
+
+  let plan = null;
+  try {
+    const db = getAdminFirestore();
+    plan = await getUserPlanDetails(db, uid);
+  } catch {
+    plan = null;
+  }
+
+  return {
+    uid,
+    email: plan?.email || claims?.email || '',
+    displayName: plan?.displayName || claims?.displayName || '',
+    planTier: plan?.planTier || 'free',
+    isPro: Boolean(plan?.isPro),
+    proActivatedAt: plan?.proActivatedAt || null,
+    proExpiresAt: plan?.proExpiresAt || null,
+    proDurationDays: plan?.proDurationDays || 0
+  };
 }
 
 export async function getAdminGatewayOverview() {
@@ -279,8 +371,8 @@ export async function getAdminGatewayOverview() {
   const dateKey = todayUtcDate();
   const [keysSnap, usageSnap, usersSnap] = await Promise.all([
     db.collection('api_keys').get(),
-    db.collection('api_key_usage').where('dateKey', '==', dateKey).get(),
-    db.collection('users').limit(250).get()
+    db.collection('api_key_usage').where('dateKey', '==', dateKey).get().catch(() => ({ docs: [] })),
+    db.collection('users').limit(250).get().catch(() => ({ docs: [] }))
   ]);
 
   const usersByUid = new Map();
