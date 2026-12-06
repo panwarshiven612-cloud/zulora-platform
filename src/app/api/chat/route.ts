@@ -173,7 +173,11 @@ async function streamFromGemini(
           signal: fetchSignal.signal
         });
 
-        if (res.status === 429 || res.status === 404 || res.status === 401 || res.status === 403 || res.status >= 500 || !res.ok || !res.body) {
+        if (res.status === 404) {
+          fetchSignal.cleanup();
+          break;
+        }
+        if (res.status === 429 || res.status === 401 || res.status === 403 || res.status >= 500 || !res.ok || !res.body) {
           fetchSignal.cleanup();
           markKeyFailure(key);
           continue;
@@ -224,6 +228,7 @@ async function streamFromGemini(
         fetchSignal.cleanup();
         markKeyFailure(key);
         if (stats.signal?.aborted) return false;
+        if (stats.responseText.trim().length > 80) return true;
       }
     }
   }
@@ -325,7 +330,7 @@ async function streamFromOpenAiCompatible(
   } catch {
     fetchSignal.cleanup();
     markKeyFailure(key);
-    return false;
+    return stats.responseText.trim().length > 80;
   }
 }
 

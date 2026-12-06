@@ -55,7 +55,7 @@ import { doc, setDoc } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import { apiRouter } from '../services/apiRouter';
 import { classifySearchIntent } from '../lib/search/searchClassifier';
-import { isCodeGenerationPrompt, isImageGenIntent } from '../services/aiModels';
+import { isCodeGenerationPrompt, isImageGenIntent, isWebsiteGenerationPrompt } from '../services/aiModels';
 import { firestoreService, deriveChatTitle } from '../services/firestoreService';
 import { db } from '../services/firebase';
 import { readFileAsDataUrl, imageFileToDataUrl } from '../services/imageUtils';
@@ -650,7 +650,11 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
               {message.streaming && (
                 <div className="mt-2 inline-flex items-center gap-2 rounded-full border border-sky-200/50 bg-sky-50/50 px-2.5 py-1 text-[10px] font-semibold text-sky-600 dark:border-sky-900/50 dark:bg-sky-950/30 dark:text-sky-400">
                   <span className="animate-pulse">⚡</span>
-                  <span>Thinking / Generating ({message.streamMetrics ? `~${message.streamMetrics.tokens} tokens | ~${message.streamMetrics.tokensPerSec} tokens/sec` : "tokens..."})</span>
+                  <span>
+                    {message.streamMetrics?.tokens > 0
+                      ? `Generating (${message.streamMetrics.tokens.toLocaleString()} tokens · ${message.streamMetrics.tokensPerSec} tok/s)`
+                      : 'Thinking & preparing response...'}
+                  </span>
                   <span aria-hidden="true" className="inline-block h-3 ml-0.5 align-middle border-r-2 border-sky-500 animate-pulse" />
                 </div>
               )}
@@ -1584,7 +1588,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         codeGenerationRequest ||
         isWebsiteGenerationPrompt(basePrompt) ||
         isVideoGenIntent(basePrompt) ||
-        /\b(?:inspired by|based on|like this|from this|clone|recreate|replicate|build from|turn this into|make (?:a|an)?\s*(?:3d|game|app|website|site|animation))\b/i.test(basePrompt)
+        /\b(?:inspired by|based on|like this|from this|clone|recreate|replicate|build from|turn this into|make (?:a|an)?\s*(?:[\w-]+\s+){0,2}(?:3d|game|mobile\s*game|arcade|app|website|site|animation|scene|world))\b/i.test(basePrompt)
       ) && (hasImageAttach || safeVideoFiles.length > 0);
       const videoAnalysisFile = !videoEditRequest && safeVideoFiles.length > 0 ? safeVideoFiles[0] : null;
       if (videoAnalysisFile) {
@@ -1862,17 +1866,20 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
             ]);
           },
           onReset: () => {
+            if (streamedText.trim().length > 80 || displayedText.trim().length > 80) {
+              // Never wipe real streamed progress back to 0 tokens mid-task
+              return;
+            }
             streamedText = '';
             displayedText = '';
             streamedProvider = null;
             stopTypewriter();
-            if (isRequestCurrent()) setMessages(previous => previous.filter(message => message.id !== assistantId));
             clearTimeout(thinkingTimerRef.current);
             if (isRequestCurrent()) {
               setShowThinking(true);
               thinkingTimerRef.current = setTimeout(() => setShowThinking(false), 30000);
             }
-            pushThinkingStep('Retrying with the next available provider');
+            pushThinkingStep('Routing to healthy Zulora engine node...');
           },
         }
       );

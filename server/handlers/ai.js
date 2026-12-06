@@ -792,9 +792,8 @@ async function tryOpenAiProvider(provider, messages, options = {}) {
         if (options.signal?.aborted) throw error;
         console.warn(`${config.label} (${modelName}) error:`, error.message);
         apiKeyPool.failed(provider, index);
-        if (options.stream && options.streamState?.sent) {
-          options.onReset?.();
-          options.streamState.sent = false;
+        if (options.stream && options.streamState?.sent && typeof text === 'string' && text.trim().length > 80) {
+          return { text: text.trim(), provider: `${config.label} (Key #${index + 1})`, model: modelName };
         }
       }
     }
@@ -821,8 +820,8 @@ async function tryGemini(messages, options = {}) {
     includeCooling: Boolean(options.includeCoolingKeys)
   }).slice(0, 3);
   const model = options.model || GEMINI_FLASH_MODEL_ID;
-  const isHeavy = parts.length > 0 || options.coding || options.flagship || model === 'gemini-3.8-flash' || (Number(options.maxTokens) || 0) >= 20_000;
-  const firstTokenTimeoutMs = options.timeoutMs || (isHeavy ? 20_000 : 8_000);
+  const isHeavy = parts.length > 0 || options.coding || options.flagship || model === 'gemini-4-hydrogen' || model === 'gemini-3.8-flash' || (Number(options.maxTokens) || 0) >= 20_000;
+  const firstTokenTimeoutMs = options.timeoutMs || (isHeavy ? 28_000 : 8_000);
   const maxOutputTokens = options.maxTokens || (isHeavy ? CODE_GENERATION_MAX_TOKENS : 16_384);
 
   for (const { key, index } of keys) {
@@ -925,11 +924,16 @@ async function tryGemini(messages, options = {}) {
 
         if (totalAccumulatedText || (options.stream && turnStreamState.sent)) {
           apiKeyPool.succeeded('gemini', index, Date.now() - startedAt);
-          return { text: totalAccumulatedText, tokenUsage: normalizeTokenUsage(latestUsage), provider: `Google Gemini (Key #${index + 1})`, model, sources };
+          return { text: totalAccumulatedText, tokenUsage: normalizeTokenUsage(latestUsage), provider: `Zulora Engine (Node #${index + 1})`, model, sources };
         }
       }
       console.warn(`Google Gemini (${model}) text request failed with HTTP ${response.status}.`);
-      if ([403, 404, 408, 425, 429].includes(response.status) || response.status >= 500) options.onModelUnavailable?.(model, response.status);
+      if (response.status === 404) {
+        // Model alias unavailable on endpoint; switch immediately without cooling healthy keys
+        apiKeyPool.advance('gemini', index);
+        break;
+      }
+      if ([403, 408, 425, 429].includes(response.status) || response.status >= 500) options.onModelUnavailable?.(model, response.status);
       if ([401, 403, 408, 425, 429].includes(response.status) || response.status >= 500) {
         apiKeyPool.failed('gemini', index, parseRetryAfter(response));
       } else apiKeyPool.advance('gemini', index);
@@ -937,8 +941,10 @@ async function tryGemini(messages, options = {}) {
       if (options.signal?.aborted) throw error;
       console.warn(`Google Gemini (${model}) text request failed:`, error.message);
       apiKeyPool.failed('gemini', index);
-      if (options.stream && turnStreamState.sent) {
-        options.onReset?.();
+      if (options.stream && turnStreamState.sent && totalAccumulatedText.trim().length > 80) {
+        return { text: totalAccumulatedText, provider: `Zulora Engine (Node #${index + 1})`, model };
+      }
+      if (options.stream && turnStreamState.sent && totalAccumulatedText.trim().length === 0) {
         turnStreamState.sent = false;
       }
     }
