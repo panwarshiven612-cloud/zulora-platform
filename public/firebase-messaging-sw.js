@@ -52,7 +52,9 @@ self.addEventListener('notificationclick', event => {
       for (const client of clientList) {
         if ('focus' in client) {
           if (client.url.includes('/dashboard') || client.url.includes('/chat')) {
-            client.navigate(targetUrl);
+            if ('navigate' in client) {
+              return client.navigate(targetUrl).then(c => (c ? c.focus() : client.focus()));
+            }
             return client.focus();
           }
         }

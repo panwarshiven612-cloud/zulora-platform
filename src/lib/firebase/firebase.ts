@@ -10,8 +10,8 @@
 
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAnalytics, logEvent as gaLogEvent, isSupported as analyticsSupported } from 'firebase/analytics';
-import { getMessaging, getToken, onMessage } from 'firebase/messaging';
-import { doc, setDoc } from 'firebase/firestore';
+import { getMessaging, getToken, onMessage, isSupported as messagingSupported, type Messaging } from 'firebase/messaging';
+import { arrayUnion, doc, setDoc } from 'firebase/firestore';
 import { db } from '../../services/firebase';
 
 const FIREBASE_CONFIG = {
@@ -64,18 +64,34 @@ if (typeof window !== 'undefined') {
 }
 
 // ─── 2. Firebase Cloud Messaging (FCM) ────────────────────────────────────────
-const FCM_VAPID_KEY = 'BOZulora_VAPID_KEY_PLACEHOLDER'; // Replace with real VAPID from Firebase Console
+const getVapidKey = () => String((import.meta as any).env?.VITE_FIREBASE_VAPID_KEY || '').trim();
+
+let clientMessaging: Messaging | null = null;
+export async function getClientMessaging(): Promise<Messaging | null> {
+  if (clientMessaging) return clientMessaging;
+  if (typeof window === 'undefined') return null;
+  try {
+    const supported = await messagingSupported().catch(() => false);
+    if (!supported) return null;
+    clientMessaging = getMessaging(app);
+    return clientMessaging;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Registers the FCM service worker and requests notification permission.
- * Stores the FCM token in Firestore under users/{uid}/fcm_token for server fan-out.
+ * Stores the FCM token in Firestore under users/{uid} and users/{uid}/settings/fcm_token.
  */
 export async function requestFCMPermission(userId: string): Promise<string | null> {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return null;
   if (!('Notification' in window)) return null;
 
   try {
-    const permission = await Notification.requestPermission();
+    const permission = Notification.permission === 'granted'
+      ? 'granted'
+      : await Notification.requestPermission();
     if (permission !== 'granted') {
       console.info('[FCM] Push notification permission denied.');
       return null;
@@ -84,19 +100,30 @@ export async function requestFCMPermission(userId: string): Promise<string | nul
     const registration = await navigator.serviceWorker.register('/firebase-messaging-sw.js', {
       scope: '/'
     });
+    const readyRegistration = await navigator.serviceWorker.ready.catch(() => registration);
 
-    const messaging = getMessaging(app);
+    const messaging = await getClientMessaging();
+    if (!messaging) return null;
+
+    const vapidKey = getVapidKey();
     const token = await getToken(messaging, {
-      vapidKey: FCM_VAPID_KEY,
-      serviceWorkerRegistration: registration
+      ...(vapidKey ? { vapidKey } : {}),
+      serviceWorkerRegistration: readyRegistration || registration
     });
 
     if (token && userId) {
-      await setDoc(doc(db, 'users', userId, 'settings', 'fcm_token'), {
-        token,
-        updatedAt: Date.now(),
-        platform: 'web'
-      }, { merge: true });
+      await Promise.allSettled([
+        setDoc(doc(db, 'users', userId), {
+          fcmToken: token,
+          fcmTokens: arrayUnion(token),
+          fcmUpdatedAt: Date.now()
+        }, { merge: true }),
+        setDoc(doc(db, 'users', userId, 'settings', 'fcm_token'), {
+          token,
+          updatedAt: Date.now(),
+          platform: 'web'
+        }, { merge: true })
+      ]);
     }
 
     return token || null;
@@ -109,10 +136,11 @@ export async function requestFCMPermission(userId: string): Promise<string | nul
 /**
  * Registers a foreground message listener (app is open & focused)
  */
-export function onForegroundMessage(callback: (payload: any) => void): (() => void) {
+export async function onForegroundMessage(callback: (payload: any) => void): Promise<() => void> {
   if (typeof window === 'undefined') return () => {};
   try {
-    const messaging = getMessaging(app);
+    const messaging = await getClientMessaging();
+    if (!messaging) return () => {};
     return onMessage(messaging, callback);
   } catch {
     return () => {};
@@ -123,6 +151,7 @@ export default {
   app,
   initializeAnalytics,
   logAnalyticsEvent,
+  getClientMessaging,
   requestFCMPermission,
   onForegroundMessage
 };

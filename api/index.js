@@ -4,6 +4,7 @@ import googleConnectorHandler from '../server/handlers/google-connector.js';
 import googleOAuthHandler from '../server/handlers/google-oauth.js';
 import limitsHandler from '../server/handlers/limits.js';
 import mediaDownloadHandler from '../server/handlers/media-download.js';
+import notificationsSendHandler from '../server/handlers/notifications-send.js';
 import paymentUtrHandler from '../server/handlers/payments/utr.js';
 import searchHandler from '../server/handlers/search.js';
 import telegramHandler from '../server/handlers/telegram.js';
@@ -38,6 +39,7 @@ const ROUTES = Object.freeze({
   'media-download': mediaDownloadHandler,
   'media/image': aiHandler,
   'media/video': videoHandler,
+  'notifications/send': notificationsSendHandler,
   'payments/utr': paymentUtrHandler,
   telegram: telegramHandler,
   'telegram/generate-code': telegramHandler,

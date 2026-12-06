@@ -424,7 +424,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         className="hidden" 
         style={{ display: 'none' }} 
         onChange={onFileSelect} 
-        accept="image/*,video/*,.pdf,.txt,.doc,.docx,.csv,.md,.json" 
+        accept="image/*,video/*,.mp4,.mov,.webm,.mkv,.pdf,.txt,.doc,.docx,.csv,.md,.json" 
       />
       <input 
         ref={cameraInputRef} 
@@ -432,7 +432,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         className="hidden" 
         style={{ display: 'none' }} 
         onChange={onFileSelect} 
-        accept="image/*,video/*" 
+        accept="image/*,video/*,.mp4,.mov,.webm,.mkv" 
       />
     </form>
   );

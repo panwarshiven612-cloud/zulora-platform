@@ -330,22 +330,27 @@ const isComplexPrompt = (prompt, options = {}) => {
   return /\b(?:complex|think deeply|reason(?:ing)?|analy[sz]e|analysis|audit|architecture|derive|evaluate|proof|step by step|high reason|calendar|schedule|meeting|email|inbox|workflow|automate|draft)\b/i.test(String(prompt || ''));
 };
 
+const compactPastTurnContent = (text = '', keepFull = false) => {
+  const raw = String(text || '');
+  if (keepFull || raw.length <= 2400) return raw;
+  // Compact huge code/HTML blocks from earlier turns so follow-up questions never trigger 157k+ input token spikes
+  return raw.replace(/```[^\r\n]*\r?\n[\s\S]{1200,}?```/g, (block) => {
+    const langMatch = block.match(/^```([^\r\n]*)/);
+    const lang = langMatch?.[1]?.trim() || 'code';
+    return `\`\`\`${lang}\n[Earlier generated ${lang} artifact omitted to keep context lean — ask to regenerate or modify if needed]\n\`\`\``;
+  }).slice(-3500);
+};
+
 const buildHistory = (contextMessages = [], isComplex = false) => {
   const msgs = Array.isArray(contextMessages) ? contextMessages : [];
-  if (isComplex) {
-    // Complex tasks: full model context window without rigid truncation
-    return msgs.map(m => ({
-      role: m.role === 'assistant' ? 'assistant' : 'user',
-      content: String(m.content || '')
-    }));
-  }
-  // Fast path for simple queries: lean context up to 24 recent turns with 64k char budget
-  const recent = msgs.slice(-24);
-  let remainingChars = 64_000;
+  const maxTurns = isComplex ? 12 : 8;
+  const recent = msgs.slice(-maxTurns);
+  let remainingChars = isComplex ? 28_000 : 6_000;
   const pruned = [];
   for (let i = recent.length - 1; i >= 0 && remainingChars > 0; i -= 1) {
     const message = recent[i];
-    const text = String(message?.content || '');
+    const isLatestTurn = i === recent.length - 1;
+    const text = compactPastTurnContent(message?.content || '', isComplex && isLatestTurn);
     const sliceLen = Math.min(text.length, remainingChars);
     const content = text.slice(-sliceLen);
     if (content) {
@@ -784,11 +789,12 @@ export const apiRouter = {
       throw new Error('Could not complete image analysis right now. Please try again with a PNG, JPEG, or WebP image.');
     }
 
-    // Resilient client-side fallback: ensure no non-vision text prompt fails
+    // Resilient client-side fallback: try Pollinations direct text on lean prompt before reporting unavailability
     try {
       console.warn('[Chat] Server unreachable; executing resilient client-side fallback via Pollinations...');
-      const fallbackPrompt = messages.map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n\n');
-      const fallbackRes = await fetch(`https://text.pollinations.ai/${encodeURIComponent(fallbackPrompt.slice(0, 3500))}?model=mistral`);
+      const lastUser = [...messages].reverse().find(m => m.role === 'user')?.content || prompt;
+      const fallbackPrompt = String(lastUser || prompt).slice(0, 2200);
+      const fallbackRes = await fetch(`https://text.pollinations.ai/${encodeURIComponent(fallbackPrompt)}?model=mistral`);
       if (fallbackRes.ok) {
         const text = await fallbackRes.text();
         if (text && text.trim()) {
@@ -807,15 +813,17 @@ export const apiRouter = {
       console.warn('[Chat] Client-side fallback encountered error:', fallbackErr.message);
     }
 
-    return await syncUsage({
-      text: webCitations.length
-        ? `Here is what web search retrieved:\n\n${webCitations.map((s, i) => `**${i + 1}. [${s.title}](${s.url})**\n${s.snippet || ''}`).join('\n\n')}`
-        : "I am ready. How can I assist you today?",
-      provider: 'Zulora Resilient Fallback',
-      model: 'system-safe',
-      ...(webCitations.length ? { sources: webCitations } : {}),
-      ...(webImages.length ? { images: webImages } : {})
-    }, 'chat', options.currentUser);
+    if (webCitations.length) {
+      return {
+        text: `Here is what live web search retrieved:\n\n${webCitations.map((s, i) => `**${i + 1}. [${s.title}](${s.url})**\n${s.snippet || ''}`).join('\n\n')}`,
+        provider: 'Zulora Web Grounding',
+        model: requestedTier,
+        sources: webCitations,
+        ...(webImages.length ? { images: webImages } : {})
+      };
+    }
+
+    throw new GenerationApiError('All AI model clusters are temporarily unavailable. Please retry in a moment.', 503);
   },
 
   // ─ IMAGE STUDIO GENERATION ─

@@ -80,16 +80,37 @@ function probeAndSampleVideoInBrowser(
     }
     const objectUrl = URL.createObjectURL(file);
     const video = document.createElement('video');
-    video.preload = 'auto';
+    video.preload = 'metadata';
     video.muted = true;
     video.playsInline = true;
+    video.setAttribute('playsinline', 'true');
+    video.setAttribute('webkit-playsinline', 'true');
     video.crossOrigin = 'anonymous';
+    video.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:2px;height:2px;opacity:0.01;pointer-events:none;';
+    try { document.body?.appendChild(video); } catch { /* ignore */ }
 
     let settled = false;
+    let startedSampling = false;
+    let metadataTimer: number | null = window.setTimeout(() => {
+      if (!startedSampling) {
+        fail(new Error('Video metadata loading timed out on this device.'));
+      }
+    }, 8_000);
+
     const cleanup = () => {
+      if (metadataTimer !== null) {
+        window.clearTimeout(metadataTimer);
+        metadataTimer = null;
+      }
+      signal?.removeEventListener('abort', onAbort);
       try {
+        video.onloadedmetadata = null;
+        video.onloadeddata = null;
+        video.onseeked = null;
+        video.onerror = null;
         video.removeAttribute('src');
         video.load();
+        video.remove();
       } catch { /* ignore */ }
       try { URL.revokeObjectURL(objectUrl); } catch { /* ignore */ }
     };
@@ -108,17 +129,21 @@ function probeAndSampleVideoInBrowser(
     signal?.addEventListener('abort', onAbort, { once: true });
 
     video.onerror = () => {
-      signal?.removeEventListener('abort', onAbort);
       fail(new Error('Could not decode the uploaded video file in browser.'));
     };
 
-    video.onloadedmetadata = async () => {
+    const runExtraction = async () => {
+      if (startedSampling || settled) return;
+      startedSampling = true;
+      if (metadataTimer !== null) {
+        window.clearTimeout(metadataTimer);
+        metadataTimer = null;
+      }
       try {
         onProgress?.('Probing video specs & frame grid...', 8);
         const rawDuration = Number(video.duration);
         const duration = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.round(rawDuration * 100) / 100 : 8;
         if (duration > maxAllowedSeconds) {
-          signal?.removeEventListener('abort', onAbort);
           const tierName = maxAllowedSeconds >= 60 ? 'PRO' : 'FREE';
           fail(Object.assign(
             new Error(`Video duration (${duration.toFixed(1)}s) exceeds your ${tierName} plan limit of ${maxAllowedSeconds}s.`),
@@ -143,8 +168,8 @@ function probeAndSampleVideoInBrowser(
         };
 
         const sampledFps = resolveAdaptiveFpsClient(duration);
-        // Extract up to 16 crisp frames evenly across duration to keep JSON payload lightweight (<1.4 MB)
-        const targetCount = Math.min(16, Math.max(4, Math.ceil(duration * sampledFps)));
+        // Extract up to 12 crisp frames evenly across duration to keep mobile seeking fast and payload < 1.5 MB
+        const targetCount = Math.min(12, Math.max(4, Math.ceil(duration * sampledFps)));
         const step = duration / targetCount;
 
         const maxEdge = 640;
@@ -159,11 +184,13 @@ function probeAndSampleVideoInBrowser(
         if (!ctx) throw new Error('Canvas 2D context unavailable.');
 
         const frames: VideoClientFrame[] = [];
+        const extractDeadline = Date.now() + 16_000;
         for (let i = 0; i < targetCount; i += 1) {
           if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
+          if (Date.now() > extractDeadline && frames.length >= 2) break;
           const t = Math.min(Math.max(0.05, i * step + step * 0.25), Math.max(0.05, duration - 0.05));
           await new Promise<void>(seekDone => {
-            const timeout = window.setTimeout(() => seekDone(), 900);
+            const timeout = window.setTimeout(() => seekDone(), 600);
             video.onseeked = () => {
               window.clearTimeout(timeout);
               seekDone();
@@ -177,7 +204,6 @@ function probeAndSampleVideoInBrowser(
           });
           ctx.drawImage(video, 0, 0, frameW, frameH);
           const timestamp = formatMmSsClient(t);
-          // Burn legible MM:SS stamp onto frame copy for clear multimodal timeline alignment
           ctx.fillStyle = 'rgba(0,0,0,0.68)';
           ctx.fillRect(8, 8, 66, 26);
           ctx.fillStyle = '#ffffff';
@@ -196,7 +222,7 @@ function probeAndSampleVideoInBrowser(
           onProgress?.('Extracting timestamped keyframes...', 8 + Math.round(((i + 1) / targetCount) * 16));
         }
 
-        // Build 4x4 timestamped contact sheet canvas(es)
+        // Build 4x4 timestamped contact sheet canvas
         const cols = 4;
         const cellW = 280;
         const cellH = Math.max(158, Math.round((cellW * frameH) / frameW));
@@ -226,17 +252,18 @@ function probeAndSampleVideoInBrowser(
           }
         }
 
-        signal?.removeEventListener('abort', onAbort);
         settled = true;
         cleanup();
         resolve({ metadata, sampledFps, frames, contactSheets });
       } catch (err: any) {
-        signal?.removeEventListener('abort', onAbort);
         fail(err instanceof Error ? err : new Error(String(err || 'Video frame extraction failed.')));
       }
     };
 
+    video.onloadedmetadata = runExtraction;
+    video.onloadeddata = runExtraction;
     video.src = objectUrl;
+    try { video.load(); } catch { /* ignore */ }
   });
 }
 
@@ -319,7 +346,16 @@ export async function analyzeUploadedVideo(
 
   if (typeof File !== 'undefined' && input instanceof File) {
     const maxSeconds = Number(options.maxAllowedSeconds) || VIDEO_TIER_MAX_SECONDS.free;
-    const extracted = await probeAndSampleVideoInBrowser(input, maxSeconds, onProgress, signal);
+    let extracted: { metadata: VideoMetadata; sampledFps: number; frames: VideoClientFrame[]; contactSheets: string[] } | null = null;
+    try {
+      extracted = await probeAndSampleVideoInBrowser(input, maxSeconds, onProgress, signal);
+    } catch (extractErr: any) {
+      if (extractErr?.name === 'AbortError' || extractErr?.upgradeRequired || signal?.aborted) {
+        throw extractErr;
+      }
+      // If mobile browser cannot decode container in-page, allow small inline upload or cloud URL upload for server FFmpeg
+      onProgress?.('Switching to direct server video decoder...', 20);
+    }
 
     let videoBase64 = '';
     let videoUrl = '';
@@ -330,21 +366,24 @@ export async function analyzeUploadedVideo(
       videoUrl = await tryUploadVideoToCloudForAnalysis(input, signal);
     }
 
+    if (!extracted && !videoBase64 && !videoUrl) {
+      throw new Error('Could not decode or upload this mobile video format cleanly. Try an MP4/WEBM clip under 40s.');
+    }
+
     // Keep JSON body comfortably below Vercel's 4.5 MB cap (~1.8 MB max across frames & sheets)
-    const compactFrames = extracted.frames.slice(0, 12).map(f => ({
+    const compactFrames = (extracted?.frames || []).slice(0, 12).map(f => ({
       timestampSec: f.timestampSec,
       timestamp: f.timestamp,
       mimeType: f.mimeType,
       base64: f.base64
     }));
-    const compactSheets = extracted.contactSheets.slice(0, 2);
+    const compactSheets = (extracted?.contactSheets || []).slice(0, 2);
 
     requestPayload = {
       filename: input.name || 'upload.mp4',
       mimeType: input.type || 'video/mp4',
       prompt: (options as any)?.prompt || 'Analyze everything happening in this video chronologically with timestamps.',
-      metadata: extracted.metadata,
-      sampledFps: extracted.sampledFps,
+      ...(extracted ? { metadata: extracted.metadata, sampledFps: extracted.sampledFps } : {}),
       contactSheets: compactSheets,
       clientFrames: compactFrames,
       ...(videoBase64 ? { videoBase64 } : {}),
@@ -355,17 +394,35 @@ export async function analyzeUploadedVideo(
     requestPayload = { ...(input as Record<string, any>), stream: Boolean(onProgress) };
   }
 
-  const res = await fetch('/api/video/analyze', {
-    method: 'POST',
-    signal,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
-    },
-    body: JSON.stringify(requestPayload)
-  });
+  const requestTimeoutController = new AbortController();
+  const timeoutTimer = typeof window !== 'undefined'
+    ? window.setTimeout(() => requestTimeoutController.abort(new Error('Video analysis timed out after 65s.')), 65_000)
+    : null;
+  const onParentSignalAbort = () => requestTimeoutController.abort(signal?.reason);
+  if (signal?.aborted) requestTimeoutController.abort(signal.reason);
+  else signal?.addEventListener('abort', onParentSignalAbort, { once: true });
+
+  let res: Response;
+  try {
+    res = await fetch('/api/video/analyze', {
+      method: 'POST',
+      signal: requestTimeoutController.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+      },
+      body: JSON.stringify(requestPayload)
+    });
+  } catch (err: any) {
+    if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+    signal?.removeEventListener('abort', onParentSignalAbort);
+    if (signal?.aborted) throw err;
+    throw new Error(err?.message || 'Video analysis timed out or lost connection. Please retry.');
+  }
 
   if (res.status === 413) {
+    if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+    signal?.removeEventListener('abort', onParentSignalAbort);
     throw Object.assign(
       new Error('Video payload was too large for direct upload. Please retry or trim to a shorter clip.'),
       { status: 413 }
@@ -374,6 +431,8 @@ export async function analyzeUploadedVideo(
 
   const ctype = res.headers.get('content-type') || '';
   if (!ctype.includes('text/event-stream') || !res.body) {
+    if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+    signal?.removeEventListener('abort', onParentSignalAbort);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), data);
     return data;
@@ -383,21 +442,27 @@ export async function analyzeUploadedVideo(
   const decoder = new TextDecoder();
   let buf = '';
   let finalData: VideoAnalysisResponse | null = null;
-  while (true) {
-    const { value, done } = await reader.read();
-    buf += decoder.decode(value || new Uint8Array(), { stream: !done });
-    const frames = buf.split(/\r?\n\r?\n/);
-    buf = frames.pop() || '';
-    for (const frame of frames) {
-      const evt = frame.split(/\r?\n/).find(l => l.startsWith('event:'))?.slice(6).trim();
-      const raw = frame.split(/\r?\n/).filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('\n');
-      if (!raw) continue;
-      const parsed = JSON.parse(raw);
-      if (evt === 'progress') onProgress?.(parsed.stage, parsed.percent);
-      if (evt === 'error') throw Object.assign(new Error(parsed.error || 'Video analysis failed.'), parsed);
-      if (evt === 'done') finalData = parsed;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buf += decoder.decode(value || new Uint8Array(), { stream: !done });
+      const frames = buf.split(/\r?\n\r?\n/);
+      buf = frames.pop() || '';
+      for (const frame of frames) {
+        const evt = frame.split(/\r?\n/).find(l => l.startsWith('event:'))?.slice(6).trim();
+        const raw = frame.split(/\r?\n/).filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('\n');
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (evt === 'progress') onProgress?.(parsed.stage, parsed.percent);
+        if (evt === 'error') throw Object.assign(new Error(parsed.error || 'Video analysis failed.'), parsed);
+        if (evt === 'done') finalData = parsed;
+      }
+      if (done) break;
     }
-    if (done) break;
+  } finally {
+    if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+    signal?.removeEventListener('abort', onParentSignalAbort);
+    try { reader.releaseLock(); } catch { /* ignore */ }
   }
   if (!finalData) throw new Error('Video analysis stream ended unexpectedly.');
   return finalData;

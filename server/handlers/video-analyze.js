@@ -46,12 +46,13 @@ async function resolveUserPlanTier(uid) {
 }
 
 async function runGeminiMultimodalPass(parts, systemPrompt, userPrompt) {
-  const candidates = apiKeyPool.candidates('gemini', { includeCooling: true });
-  for (const targetModel of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']) {
+  const candidates = apiKeyPool.candidates('gemini', { includeCooling: true }).slice(0, 3);
+  for (const targetModel of ['gemini-3.8-flash', 'gemini-3.6-flash']) {
     for (const { key, index } of candidates) {
       try {
         const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent?key=${key}`, {
           method: 'POST',
+          signal: AbortSignal.timeout(22_000),
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             system_instruction: { parts: [{ text: systemPrompt }] },
@@ -295,6 +296,11 @@ export default async function handler(req, res) {
       ].join('\n\n')
     );
 
+    const finalAnalysisText = mergedAnalysis || timelinePass;
+    if (!finalAnalysisText) {
+      throw Object.assign(new Error('Could not complete visual analysis for this clip right now. Please try again.'), { status: 502 });
+    }
+
     const cacheId = `vcache_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     if (videoBuffer) {
       await cacheVideoForFollowup(cacheId, videoBuffer, ext, metadata, workDir);
@@ -315,7 +321,7 @@ export default async function handler(req, res) {
       contactSheets: extracted.contactSheets.map(s => s.dataUrl),
       transcript: audioResult,
       timeline: timelinePass,
-      analysis: mergedAnalysis || timelinePass || 'Video frames analyzed. Ask follow-up questions about any moment in the clip.'
+      analysis: finalAnalysisText
     };
 
     emitProgress('Analysis complete', 100);

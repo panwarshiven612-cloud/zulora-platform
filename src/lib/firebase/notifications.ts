@@ -16,8 +16,8 @@ async function getMessagingInstance(): Promise<Messaging | null> {
   if (messagingInstance) return messagingInstance;
   if (typeof window === 'undefined') return null;
   try {
-    const firebaseModule = await import('./firebase') as any;
-    messagingInstance = firebaseModule.messaging || null;
+    const firebaseModule = await import('./firebase');
+    messagingInstance = await firebaseModule.getClientMessaging();
     return messagingInstance;
   } catch (err) {
     console.warn('[Notifications] Failed to load firebase messaging module:', err);
@@ -31,14 +31,17 @@ async function getMessagingInstance(): Promise<Messaging | null> {
 export async function requestNotificationPermission(userId?: string, db?: any): Promise<string | null> {
   if (typeof window === 'undefined' || !('Notification' in window)) return null;
   try {
-    const permission = await Notification.requestPermission();
+    const permission = Notification.permission === 'granted'
+      ? 'granted'
+      : await Notification.requestPermission();
     if (permission !== 'granted') return null;
 
-    // Register service worker if supported
+    // Register service worker if supported and wait until ready
     let swReg: ServiceWorkerRegistration | undefined;
     if ('serviceWorker' in navigator) {
       try {
         swReg = await navigator.serviceWorker.register('/firebase-messaging-sw.js', { scope: '/' });
+        swReg = await navigator.serviceWorker.ready.catch(() => swReg);
       } catch (swErr) {
         console.warn('[Notifications] Service worker registration error:', swErr);
       }
@@ -47,25 +50,66 @@ export async function requestNotificationPermission(userId?: string, db?: any): 
     const messaging = await getMessagingInstance();
     if (!messaging) return 'granted';
 
-    const vapidKey = (import.meta as any).env?.VITE_FIREBASE_VAPID_KEY || '';
+    const vapidKey = String((import.meta as any).env?.VITE_FIREBASE_VAPID_KEY || '').trim();
     const token = await getToken(messaging, {
-      vapidKey: vapidKey || undefined,
+      ...(vapidKey ? { vapidKey } : {}),
       serviceWorkerRegistration: swReg
     });
 
     if (token && userId && db) {
-      await setDoc(
-        doc(db, 'users', userId),
-        { fcmTokens: arrayUnion(token), fcmUpdatedAt: serverTimestamp() },
-        { merge: true }
-      );
+      await Promise.allSettled([
+        setDoc(
+          doc(db, 'users', userId),
+          { fcmToken: token, fcmTokens: arrayUnion(token), fcmUpdatedAt: serverTimestamp() },
+          { merge: true }
+        ),
+        setDoc(
+          doc(db, 'users', userId, 'settings', 'fcm_token'),
+          { token, updatedAt: Date.now(), platform: 'web' },
+          { merge: true }
+        )
+      ]);
       console.log('[Notifications] FCM token registered for user:', userId);
     }
-    return token;
+    return token || 'granted';
   } catch (err) {
     console.warn('[Notifications] requestNotificationPermission encountered an error:', err);
     return null;
   }
+}
+
+export async function subscribeForegroundNotifications(
+  onReceive: (payload: { title: string; body: string; data?: Record<string, any> }) => void
+): Promise<() => void> {
+  if (typeof window === 'undefined') return () => {};
+  try {
+    const messaging = await getMessagingInstance();
+    if (!messaging) return () => {};
+    return onMessage(messaging, payload => {
+      const title = String(payload?.notification?.title || payload?.data?.title || 'Zulora AI');
+      const body = String(payload?.notification?.body || payload?.data?.body || 'Notification received.');
+      onReceive({ title, body, data: payload?.data || {} });
+    });
+  } catch {
+    return () => {};
+  }
+}
+
+export async function sendServerPushNotification(
+  payload: { uid?: string; token?: string; title: string; body: string; url?: string; sessionId?: string },
+  authToken?: string
+) {
+  const res = await fetch('/api/notifications/send', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+    },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Push delivery failed (HTTP ${res.status})`);
+  return data;
 }
 
 export interface CompletionNotificationOptions {
@@ -201,6 +245,8 @@ export async function checkAndTrigger24HourReminder(
 
 export default {
   requestNotificationPermission,
+  subscribeForegroundNotifications,
+  sendServerPushNotification,
   sendCompletionNotification,
   checkAndTrigger24HourReminder
 };

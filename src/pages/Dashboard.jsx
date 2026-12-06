@@ -16,7 +16,8 @@ import GuestGateModal from '../components/GuestGateModal';
 import { RewardModal } from '../components/ads/RewardModal';
 import { UserAdDashboard } from '../components/ads/UserAdDashboard';
 import { firestoreService } from '../services/firestoreService';
-import { checkAndTrigger24HourReminder } from '../lib/firebase/notifications';
+import { checkAndTrigger24HourReminder, requestNotificationPermission, subscribeForegroundNotifications } from '../lib/firebase/notifications';
+import { db } from '../services/firebase';
 
 const AIStudio = lazy(() => import('./AIStudio'));
 
@@ -98,12 +99,28 @@ export const Dashboard = ({
 
   const safeDisplayName = currentUser?.displayName || userProfile?.displayName || (guestMode ? 'Guest' : 'Shiven');
 
-  // 24-Hour automated re-engagement reminder check
+  // 24-Hour automated re-engagement reminder check + FCM registration & foreground toast listener
   useEffect(() => {
-    if (currentUser?.uid && !guestMode) {
-      const name = safeDisplayName || 'Explorer';
-      checkAndTrigger24HourReminder(currentUser.uid, name, 'your web app project').catch(() => {});
+    if (!currentUser?.uid || guestMode) return undefined;
+    const name = safeDisplayName || 'Explorer';
+    checkAndTrigger24HourReminder(currentUser.uid, name, 'your web app project').catch(() => {});
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      requestNotificationPermission(currentUser.uid, db).catch(() => {});
     }
+    let unsubscribe = () => {};
+    let active = true;
+    subscribeForegroundNotifications(({ title, body }) => {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('zulora-toast', { detail: { title, message: body } }));
+      }
+    }).then(fn => {
+      if (active) unsubscribe = fn;
+      else fn?.();
+    }).catch(() => {});
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [currentUser?.uid, guestMode, safeDisplayName]);
 
 

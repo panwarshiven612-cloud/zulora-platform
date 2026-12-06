@@ -1166,13 +1166,22 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
 
   const buildContextMessages = useCallback(() => {
     // Native Google connector results are handled directly by the connector
-    // engine. Do not forward saved Gmail/Calendar/Sheets/Forms output to a
-    // third-party model provider in a later chat turn.
+    // engine. Window history cleanly to the latest 10 turns and trim massive old
+    // code blocks so follow-ups never inflate input tokens.
     return messages
       .filter(message => message.provider !== 'Native API Connectors')
-      .map(message => {
+      .slice(-10)
+      .map((message, idx, arr) => {
+        const isLast = idx === arr.length - 1;
+        let text = String(message.content || '');
+        if (!isLast && text.length > 2600) {
+          text = text.replace(/```[^\r\n]*\r?\n[\s\S]{1200,}?```/g, (block) => {
+            const lang = block.match(/^```([^\r\n]*)/)?.[1]?.trim() || 'code';
+            return `\`\`\`${lang}\n[Earlier ${lang} output omitted for token efficiency]\n\`\`\``;
+          }).slice(-3000);
+        }
         const videoNote = message?.videoContext?.summary ? `\n\n${message.videoContext.summary}` : '';
-        return { role: message.role, content: `${String(message.content || '')}${videoNote}`.trim() };
+        return { role: message.role, content: `${text}${videoNote}`.trim() };
       });
   }, [messages]);
 
@@ -1971,9 +1980,11 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         }).catch(err => console.warn('[Notifications] Background push failed:', err));
       }
 
-      const estimatedTokens = Math.max(512, Math.ceil((fullPrompt.length + String(result.text || '').length) / 4));
+      const estimatedTokens = Math.max(256, Math.ceil((Math.min(fullPrompt.length, 24000) + String(result.text || '').length) / 4));
       const processedTokens = Number(result.tokenUsage?.totalTokens || result.usage?.processedTokens) || estimatedTokens;
-      await recordUsage('chat', Boolean(result.usage?.tracked), processedTokens);
+      if (result.provider !== 'Zulora Resilient Fallback') {
+        await recordUsage('chat', Boolean(result.usage?.tracked), processedTokens);
+      }
       if (guestMode && !currentUser?.uid) {
         const status = guestGate.consume();
         setGuestUsage(status);

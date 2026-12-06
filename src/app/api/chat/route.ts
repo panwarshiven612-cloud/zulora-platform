@@ -139,7 +139,7 @@ async function streamFromGemini(
     : normalizedTargetModel === 'gemini-3.5-flash-lite'
       ? ['gemini-3.5-flash-lite', 'gemini-3.8-flash']
       : ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
-  const rotatedKeys = getRotatedKeys('gemini', GEMINI_KEYS, new Set(), true);
+  const rotatedKeys = getRotatedKeys('gemini', GEMINI_KEYS, new Set(), true).slice(0, 3);
   const timeoutMs = options.timeoutMs || (normalizedTargetModel === 'gemini-3.8-flash' || inlineParts.length > 0 ? HIGH_EFFORT_TIMEOUT_MS : LATENCY_TIMEOUT_MS);
 
   for (const targetModel of candidateModels) {
@@ -350,14 +350,28 @@ export async function POST(req: Request) {
   }
 
   const rawMessages = Array.isArray(body.messages) ? body.messages : [{ role: 'user', content: String(body.prompt || '') }];
-  const messages = rawMessages.map((m: { role?: string; content?: string }, idx: number) => {
+  const mappedMessages = rawMessages.map((m: { role?: string; content?: string }, idx: number) => {
     const isCurrentPrompt = idx === rawMessages.length - 1;
     let content = String(m.content || '');
     if (!isCurrentPrompt) {
       content = content.replace(/\[\s*(?:send_email|sheets_create|drive_upload)[\s\S]*?\]/gi, '');
+      if (content.length > 2600) {
+        content = content.replace(/```[^\r\n]*\r?\n[\s\S]{1200,}?```/g, '```code\n[Earlier code block omitted for token efficiency]\n```').slice(-3000);
+      }
     }
     return { role: m.role || 'user', content };
   });
+  const recentWindow = mappedMessages.slice(-10);
+  let charBudget = 28_000;
+  const messages: Array<{ role: string; content: string }> = [];
+  for (let i = recentWindow.length - 1; i >= 0 && charBudget > 0; i -= 1) {
+    const item = recentWindow[i];
+    const trimmedContent = item.content.slice(-charBudget);
+    if (trimmedContent) {
+      messages.unshift({ role: item.role, content: trimmedContent });
+      charBudget -= trimmedContent.length;
+    }
+  }
 
   const lastUserPrompt = messages.filter(m => m.role === 'user').pop()?.content || '';
 
@@ -464,7 +478,7 @@ export async function POST(req: Request) {
 
   // Non-streaming fallback
   if (!wantsStream) {
-    for (const key of getRotatedKeys('gemini', GEMINI_KEYS)) {
+    for (const key of getRotatedKeys('gemini', GEMINI_KEYS).slice(0, 3)) {
       try {
         const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`, {
           method: 'POST',
@@ -490,7 +504,8 @@ export async function POST(req: Request) {
       } catch {}
     }
 
-    return new Response(JSON.stringify({ text: "I'm ready. How can I assist you with your request?", model, provider }), {
+    return new Response(JSON.stringify({ error: 'No AI model provider responded cleanly. Please retry in a moment.', model, provider }), {
+      status: 503,
       headers: { 'Content-Type': 'application/json' }
     });
   }
@@ -657,9 +672,9 @@ export async function POST(req: Request) {
           if (!streamed) {
             activeProvider = 'openrouter';
             const orHeaders = { 'HTTP-Referer': 'https://zulora.in', 'X-Title': 'Zulora AI' };
-            for (const orModel of ['openrouter/auto', 'meta-llama/llama-3.3-70b-instruct:free', 'google/gemini-2.0-flash-exp:free', 'mistralai/mistral-small-3.1-24b-instruct:free', 'meta-llama/llama-3.3-70b-instruct', 'qwen/qwen-2.5-72b-instruct']) {
+            for (const orModel of ['openrouter/auto', 'meta-llama/llama-3.3-70b-instruct:free', 'google/gemini-2.0-flash-exp:free', 'meta-llama/llama-3.3-70b-instruct']) {
               if (streamed) break;
-              const rotatedOrKeys = getRotatedKeys('openrouter', OPENROUTER_KEYS, new Set(), true);
+              const rotatedOrKeys = getRotatedKeys('openrouter', OPENROUTER_KEYS, new Set(), true).slice(0, 3);
               for (let kIdx = 0; kIdx < rotatedOrKeys.length; kIdx += 1) {
                 const orKey = rotatedOrKeys[kIdx];
                 if (streamed) break;
@@ -672,17 +687,18 @@ export async function POST(req: Request) {
           }
         }
 
-        // Ultimate Resilient Edge Fallback
         if (!streamed && !stats.responseText) {
-          activeProvider = 'zulora';
-          activeModel = 'resilient-edge';
-          emit('provider', { provider: 'Zulora AI Engine', model: activeModel });
-          const fallbackText = "I have processed your query and am ready to help. Please let me know how you would like to proceed.";
-          for (const word of fallbackText.split(' ')) {
-            emitProviderChunk(word + ' ', controller, encoder, stats);
-            await new Promise(r => setTimeout(r, 20));
+          if (searchSources.length) {
+            const grounded = `Here is what live web search retrieved:\n\n${searchSources.map((s: any, i: number) => `**${i + 1}. [${s.title}](${s.url})**\n${s.snippet || ''}`).join('\n\n')}`;
+            emitProviderChunk(grounded, controller, encoder, stats);
+            streamed = true;
+          } else {
+            emit('error', { error: 'All model clusters are temporarily unavailable. Please retry in a moment.', status: 503 });
+            clearInterval(heartbeatTimer);
+            if (!abortController.signal.aborted) controller.close();
+            req.signal.removeEventListener('abort', abortFromRequest);
+            return;
           }
-          streamed = true;
         }
       }
 

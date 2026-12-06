@@ -604,18 +604,23 @@ function attachmentParts(attachments = []) {
 }
 
 function plainMessages(messages, systemPrompt, highBudget = false) {
-  const recent = (Array.isArray(messages) ? messages : []).slice(highBudget ? -24 : -16);
-  let remainingChars = highBudget ? 120_000 : 48_000;
+  const recent = (Array.isArray(messages) ? messages : []).slice(highBudget ? -12 : -8);
+  let remainingChars = highBudget ? 32_000 : 8_000;
   const bounded = [];
   for (let index = recent.length - 1; index >= 0 && remainingChars > 0; index -= 1) {
     const item = recent[index];
-    const content = String(item?.content || '').slice(-remainingChars);
+    const isLatestTurn = index === recent.length - 1;
+    let raw = String(item?.content || '');
+    if (!isLatestTurn && raw.length > 2400) {
+      raw = raw.replace(/```[^\r\n]*\r?\n[\s\S]{1200,}?```/g, '```code\n[Earlier code block omitted to avoid token bloat]\n```').slice(-3000);
+    }
+    const content = raw.slice(-remainingChars);
     if (!content) continue;
     bounded.unshift({ role: item.role === 'assistant' ? 'assistant' : 'user', content });
     remainingChars -= content.length;
   }
   return [
-    { role: 'system', content: systemPrompt },
+    { role: 'system', content: String(systemPrompt || '').slice(0, 14_000) },
     ...bounded
   ];
 }
@@ -722,11 +727,11 @@ async function tryOpenAiProvider(provider, messages, options = {}) {
   };
   const config = configs[provider];
   if (!config) return null;
-  const keys = apiKeyPool.candidates(provider, { includeCooling: Boolean(options.includeCoolingKeys) });
+  const keys = apiKeyPool.candidates(provider, { includeCooling: Boolean(options.includeCoolingKeys) }).slice(0, 3);
   const firstTokenTimeoutMs = options.timeoutMs || (options.coding ? 18_000 : 10_000);
   const requestedTokens = Number(options.maxTokens) || (options.coding ? 32_768 : 16_384);
 
-  for (const modelName of config.models) {
+  for (const modelName of config.models.slice(0, 4)) {
     const modelMaxTokens = modelName.includes('8b-instant') ? Math.min(requestedTokens, 8_192) : Math.min(requestedTokens, 32_768);
     for (const { key, index } of keys) {
       try {
@@ -812,7 +817,7 @@ async function tryGemini(messages, options = {}) {
   const keys = apiKeyPool.candidates('gemini', {
     preferBest: Boolean(options.preferBestKey),
     includeCooling: Boolean(options.includeCoolingKeys)
-  });
+  }).slice(0, 3);
   const model = options.model || GEMINI_FLASH_MODEL_ID;
   const isHeavy = parts.length > 0 || options.coding || options.flagship || model === 'gemini-3.8-flash' || (Number(options.maxTokens) || 0) >= 20_000;
   const firstTokenTimeoutMs = options.timeoutMs || (isHeavy ? 20_000 : 8_000);
@@ -941,14 +946,16 @@ async function tryGemini(messages, options = {}) {
 
 async function tryGeminiWithModelFallback(messages, options = {}) {
   const preferredModel = options.model || GEMINI_FLASH_MODEL;
-  // When user strictly selected a high-capacity model (gemini-3.8-flash), NEVER silently downgrade to gemini-3.5-flash-lite
+  // Cap model fallback list to max 2 fast candidates and never silently drop strict 3.8 to 3.5 Lite
   const fallbackList = options.strictModel
     ? (preferredModel === 'gemini-3.8-flash'
         ? ['gemini-3.8-flash', 'gemini-3.6-flash']
-        : [preferredModel])
-    : [...new Set([preferredModel, ...GEMINI_CHAT_MODEL_FALLBACKS])];
+        : preferredModel === 'gemini-3.6-flash'
+          ? ['gemini-3.6-flash', 'gemini-3.8-flash']
+          : [preferredModel])
+    : [...new Set([preferredModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite'])].slice(0, 2);
 
-  // Pass 1: Exhaust all keys (including cooling keys if needed) on the preferred model first
+  // Pass 1: Try up to 3 healthy/cooling keys on the preferred model first
   const primaryResult = await tryGemini(messages, {
     ...options,
     model: preferredModel,
@@ -956,7 +963,7 @@ async function tryGeminiWithModelFallback(messages, options = {}) {
   });
   if (primaryResult) return primaryResult;
 
-  // Pass 2: Try remaining allowed Gemini models cleanly and tag as fallback if downgraded
+  // Pass 2: Try remaining allowed Gemini model cleanly and tag as fallback
   for (const model of fallbackList.filter(m => m !== preferredModel)) {
     const result = await tryGemini(messages, {
       ...options,
@@ -1261,20 +1268,21 @@ async function generateChat(body, streamOptions = {}) {
     console.warn('[Pollinations safety net fallback failed]:', error?.message);
   }
 
-  const gracefulText = searchResults.length
-    ? `Here is what live web search found for your query:\n\n${searchResults.map((s, i) => `**${i + 1}. [${s.title}](${s.url})**\n${s.snippet}`).join('\n\n')}`
-    : "I experienced a momentary load spike across model clusters, but I am ready. Please submit your question again for immediate routing.";
-  if (streamOptions.stream && streamOptions.onToken) {
-    streamOptions.onToken(gracefulText);
-    if (streamOptions.streamState) streamOptions.streamState.sent = true;
+  if (searchResults.length) {
+    const searchSummary = `Here is what live web search found for your query:\n\n${searchResults.map((s, i) => `**${i + 1}. [${s.title}](${s.url})**\n${s.snippet}`).join('\n\n')}`;
+    if (streamOptions.stream && streamOptions.onToken) {
+      streamOptions.onToken(searchSummary);
+      if (streamOptions.streamState) streamOptions.streamState.sent = true;
+    }
+    return {
+      text: searchSummary,
+      provider: 'Zulora Web Grounding',
+      model: geminiModel || requestedPreference || 'auto',
+      sources: searchResults,
+      ...(searchImages.length ? { images: searchImages } : {})
+    };
   }
-  return {
-    text: gracefulText,
-    provider: 'Zulora Resilient Fallback',
-    model: 'fallback-cluster',
-    ...(wantsWebSearch || searchResults.length ? { sources: searchResults } : {}),
-    ...(searchImages.length ? { images: searchImages } : {})
-  };
+  throw Object.assign(new Error('All AI model clusters are temporarily unavailable. Please retry in a moment.'), { status: 503 });
 }
 
 function parseDataImage(dataUrl) {
@@ -1753,14 +1761,14 @@ function isCodeGenerationRequest(body) {
 
 function estimatedReservationTokens(body) {
   const messages = Array.isArray(body?.messages) ? body.messages : [];
-  const textCharacters = messages.reduce((total, message) => total + String(message?.content || '').length, 0);
+  const textCharacters = messages.slice(-8).reduce((total, message) => total + Math.min(String(message?.content || '').length, 4_000), 0);
   const imageCharacters = (Array.isArray(body?.attachments) ? body.attachments : [])
     .reduce((total, attachment) => total + String(attachment?.base64 || '').length, 0);
-  const inputEstimate = Math.ceil(textCharacters / 4) + Math.ceil(imageCharacters / 5_000);
+  const inputEstimate = Math.max(64, Math.ceil(textCharacters / 4) + Math.ceil(imageCharacters / 5_000));
   const codeGeneration = isCodeGenerationRequest(body);
   return codeGeneration
-    ? Math.min(40_000, Math.max(CODE_GENERATION_MAX_TOKENS, inputEstimate + CODE_GENERATION_MAX_TOKENS))
-    : Math.min(40_000, Math.max(9_000, inputEstimate + 8_192));
+    ? Math.min(20_000, Math.max(4_000, inputEstimate + 4_096))
+    : Math.min(8_000, Math.max(512, inputEstimate + 1_024));
 }
 
 function instantSmallTalkReply(body) {
@@ -2002,10 +2010,9 @@ export default async function handler(req, res) {
         sendEvent('done', { ...maskClientChatMetadata(output, preference), usage });
       } catch (error) {
         if (requestController.signal.aborted) return res.end();
-        console.warn('Top-level SSE catch triggered; recovering gracefully:', error?.message);
-        const fallbackText = "I encountered a brief connection spike with the primary server, but I am ready. Please re-send your message to reconnect immediately.";
-        sendEvent('token', { token: fallbackText });
-        sendEvent('done', { text: fallbackText, provider: 'Zulora Resilient Fallback', model: 'fallback-cluster', usage: { type, tracked: false } });
+        console.error('[chat-stream] All model providers failed:', error?.message);
+        const msg = error?.message || 'Could not reach any AI model provider cleanly. Please retry in a moment.';
+        sendEvent('error', { error: msg, status: error?.status || 503 });
       } finally {
         eventStream.cleanup();
       }
