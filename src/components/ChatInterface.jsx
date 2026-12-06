@@ -82,6 +82,7 @@ import FileDownloadCard from './chat/FileDownloadCard';
 import { detectRequestedExportFormats, generateExportArtifact } from '../lib/files/generator';
 import { parseReminderRequest, createReminder, syncAndArmReminders } from '../services/reminderService';
 import { analyzeUploadedVideo, buildVideoContextSummary, MAX_INLINE_VIDEO_BYTES } from '../lib/video/processor';
+import { formatZuloraModelDisplay } from '../lib/ai/models';
 
 /* ============================================================
    CONSTANTS
@@ -112,50 +113,8 @@ const normalizeAttachmentFile = file => {
 };
 const isImageAttachment = file => attachmentMimeType(file).startsWith('image/');
 const isPdfAttachment = file => attachmentMimeType(file) === 'application/pdf';
-const getZuloraEngineLabel = (model = '', provider = '', effort = '') => {
-  const rawModel = String(model || '').trim();
-  const rawProvider = String(provider || '').trim();
-  const value = `${rawModel} ${rawProvider}`.toLowerCase().replace(/[_-]+/g, ' ');
-  const isFallback = /fallback/i.test(rawProvider);
-  const fallbackTag = isFallback ? ' (Fallback)' : '';
-
-  if (/instant reply/.test(value)) return 'Zulora Instant Reply';
-  if (/selecting model|generating/.test(value) || !rawModel || rawModel.toLowerCase() === 'auto') return 'Selecting model';
-  if (/^(?:pro|think)$/.test(rawModel.toLowerCase())) return `Gemini 3.8 Flash${fallbackTag}`;
-  if (rawModel.toLowerCase() === 'groq') return `Groq LPU${fallbackTag}`;
-  if (rawModel.toLowerCase() === 'openrouter') return `OpenRouter | Multi-LLM${fallbackTag}`;
-  if (/zulora video engine/.test(value)) return 'Zulora Motion Studio';
-
-  const modelId = rawModel.toLowerCase();
-  if (modelId === 'gemini-3.8-flash' || modelId === 'gemini 3.8 flash' || (modelId.includes('3.8') && modelId.includes('flash'))) {
-    const effortText = effort ? `${effort.charAt(0).toUpperCase() + effort.slice(1)} Effort (65k Tokens)` : 'High Effort (65k Tokens)';
-    return `Gemini 3.8 Flash | ${effortText}${fallbackTag}`;
-  }
-  if (modelId === 'gemini-3.6-flash' || modelId === 'gemini 3.6 flash' || (modelId.includes('3.6') && modelId.includes('flash'))) {
-    return `Gemini 3.6 Flash | Balanced${fallbackTag}`;
-  }
-  if (modelId === 'gemini-3.5-flash-lite' || modelId === 'gemini 3.5 flash lite' || (modelId.includes('3.5') && modelId.includes('lite'))) {
-    return `Gemini 3.5 Flash Lite | Ultra Fast${fallbackTag}`;
-  }
-  if (/groq|llama|gpt-oss/.test(value) && /groq/i.test(rawProvider)) {
-    return `Groq LPU (${rawModel})${fallbackTag}`;
-  }
-  if (/openrouter/i.test(rawProvider)) {
-    return `OpenRouter (${rawModel.split('/').at(-1)})${fallbackTag}`;
-  }
-
-  const cleanModelName = v => v.replace(/[-_]+/g, ' ')
-    .replace(/\b(llama|flash|lite|pro|preview|versatile|instruct|small|latest|cerebras)\b/gi, word => word[0].toUpperCase() + word.slice(1).toLowerCase())
-    .replace(/\b(\d+(?:\.\d+)?)b\b/gi, '$1B');
-  const prettyModel = modelId.startsWith('gemini-')
-    ? `Gemini ${cleanModelName(modelId.slice('gemini-'.length))}`
-    : cleanModelName(modelId.includes('/') ? modelId.split('/').at(-1) : modelId);
-
-  if (/gemini/.test(value) || modelId.startsWith('gemini-')) return `${prettyModel}${fallbackTag}`;
-  if (/pollinations/.test(value)) return `Pollinations AI (${prettyModel || 'Mistral'})`;
-  if (/zulora resilient fallback|fallback cluster|system safe/.test(value)) return 'Zulora Fallback';
-  return rawModel;
-};
+const getZuloraEngineLabel = (model = '', provider = '', effort = '') =>
+  formatZuloraModelDisplay(model, provider, effort);
 const estimateStreamTokenCount = text => {
   const trimmed = String(text || '').trim();
   return trimmed ? Math.ceil(trimmed.length / 4) : 0;
@@ -507,7 +466,7 @@ const TypingIndicator = () => (
 /* ============================================================
    MESSAGE BUBBLE
    ============================================================ */
-const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onReconnect }) => {
+const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onReconnect, onSwitchModel, onOpenPricing }) => {
   const isUser = message.role === 'user';
   const timestamp = message.timestamp
     ? new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -544,7 +503,7 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
               {message.connectorBadge}
             </span>
           ) : message.model && !isUser && (
-            <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium border ${getZuloraEngineLabel(message.model, message.provider, message.effortLevel).startsWith('Groq LPU')
+            <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium border ${getZuloraEngineLabel(message.model, message.provider, message.effortLevel).startsWith('Zulora Turbo LPU')
               ? 'bg-orange-100 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300 border-orange-200/60 dark:border-orange-800/40'
               : 'bg-sky-100 dark:bg-sky-950/40 text-sky-600 dark:text-sky-400 border-sky-200/50 dark:border-sky-800/40'}`}>
               {getZuloraEngineLabel(message.model, message.provider, message.effortLevel)}
@@ -693,6 +652,31 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
                   <span className="animate-pulse">⚡</span>
                   <span>Thinking / Generating ({message.streamMetrics ? `~${message.streamMetrics.tokens} tokens | ~${message.streamMetrics.tokensPerSec} tokens/sec` : "tokens..."})</span>
                   <span aria-hidden="true" className="inline-block h-3 ml-0.5 align-middle border-r-2 border-sky-500 animate-pulse" />
+                </div>
+              )}
+              {message.hydrogenLimitNotice && (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onSwitchModel?.('gemini-3.8-flash')}
+                    className="px-3 py-1.5 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-400/40 text-xs font-semibold hover:bg-amber-500/25 transition"
+                  >
+                    Switch to Zulora 3.8 Flash
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSwitchModel?.('gemini-3.5-flash-lite')}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-400/40 text-xs font-semibold hover:bg-emerald-500/25 transition"
+                  >
+                    Switch to Zulora 3.5 Flash Lite
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenPricing?.()}
+                    className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 text-white text-xs font-semibold shadow-xs hover:opacity-95 transition"
+                  >
+                    Upgrade to Pro (20/day)
+                  </button>
                 </div>
               )}
             </>
@@ -1594,11 +1578,22 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         return;
       }
 
-      // Handle uploaded video understanding via browser/FFmpeg frame extraction + contact sheets + Whisper/Gemini 2-pass analysis
+      // Handle uploaded video understanding OR reference-video-to-build workflows
       const safeVideoFiles = Array.isArray(videoFiles) ? videoFiles : [];
+      const isReferenceBuildFromMedia = (
+        codeGenerationRequest ||
+        isWebsiteGenerationPrompt(basePrompt) ||
+        isVideoGenIntent(basePrompt) ||
+        /\b(?:inspired by|based on|like this|from this|clone|recreate|replicate|build from|turn this into|make (?:a|an)?\s*(?:3d|game|app|website|site|animation))\b/i.test(basePrompt)
+      ) && (hasImageAttach || safeVideoFiles.length > 0);
       const videoAnalysisFile = !videoEditRequest && safeVideoFiles.length > 0 ? safeVideoFiles[0] : null;
       if (videoAnalysisFile) {
-        pushThinkingStep('Extracting frames & audio...', 'running');
+        pushThinkingStep(
+          isReferenceBuildFromMedia
+            ? 'Inspecting reference video layout, colors & motion...'
+            : 'Extracting frames & audio...',
+          'running'
+        );
         try {
           const idToken = currentUser?.getIdToken ? await currentUser.getIdToken().catch(() => '') : '';
           const vRes = await analyzeUploadedVideo(
@@ -1608,58 +1603,71 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
             generationController.signal,
             { maxAllowedSeconds: isPro ? 60 : 40, prompt: basePrompt }
           );
-          const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-          setQueryTime(elapsed);
-          const transcriptSection = vRes.transcript?.transcriptText
-            ? `\n\n### Audio Transcript\n${vRes.transcript.transcriptText}`
-            : '';
-          const sheetImages = (vRes.contactSheets || []).map((url, idx) => ({
-            url,
-            title: `Contact Sheet ${idx + 1} (${vRes.metadata?.duration}s · ${vRes.sampledFps}fps)`,
-            domain: 'zulora.in'
-          }));
           const videoSummaryText = buildVideoContextSummary(videoAnalysisFile.name, vRes);
-          const videoContextRecord = {
-            filename: videoAnalysisFile.name,
-            cacheId: vRes.cacheId,
-            metadata: vRes.metadata,
-            timeline: vRes.timeline || '',
-            transcript: vRes.transcript || null,
-            analysis: vRes.analysis || '',
-            summary: videoSummaryText
-          };
-          const aiMsg = {
-            id: assistantId,
-            role: 'assistant',
-            content: `${vRes.analysis}${transcriptSection}\n\n*Analyzed ${vRes.frameCount || 0} adaptive frames (${vRes.sceneChangeCount || 0} scene changes) across ${vRes.metadata?.duration}s (${vRes.metadata?.width}×${vRes.metadata?.height}).*`,
-            timestamp: Date.now(),
-            model: 'Gemini 3.8 Flash · Video Skill',
-            provider: 'Zulora Video Analyst',
-            images: sheetImages,
-            videoCacheId: vRes.cacheId,
-            videoContext: videoContextRecord,
-            queryTime: elapsed,
-            thinkingSteps: shouldShowThinkingBox ? [...thinkingSteps] : undefined
-          };
-          const finalMessages = [...newMessages.filter(m => m.id !== assistantId), aiMsg];
-          logMessage(aiMsg);
-          if (currentUser?.uid) {
-            saveUserConversationContext(currentUser.uid, sessionId, {
-              title: sessionTitle || `Video: ${videoAnalysisFile.name}`,
-              lastPrompt: basePrompt,
-              summary: videoSummaryText.slice(0, 500)
-            }).catch(() => {});
+          if (isReferenceBuildFromMedia) {
+            pushThinkingStep('Reference video blueprint extracted · building full app/game...', 'done');
+            fullPrompt += `\n\n[REFERENCE VIDEO-TO-BUILD BLUEPRINT]\nUse this detailed frame-by-frame visual & motion breakdown from the user's reference video "${videoAnalysisFile.name}" to build the requested interactive app, website, 3D game (with Three.js PBR materials, lighting, textures, physics, controls & HUD), or HTML5/SVG animation completely inside one runnable \`\`\`html\`\`\` document:\n\n${videoSummaryText}`;
+            if (Array.isArray(vRes.contactSheets) && vRes.contactSheets[0]) {
+              const sheetMatch = String(vRes.contactSheets[0]).match(/^data:([^;]+);base64,/);
+              if (sheetMatch) {
+                attachmentPayloads = [
+                  ...attachmentPayloads.filter(a => !String(a.mimeType || '').startsWith('video/')),
+                  { name: `${videoAnalysisFile.name}-reference-grid.jpg`, mimeType: sheetMatch[1], base64: vRes.contactSheets[0] }
+                ];
+              }
+            }
+          } else {
+            const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
+            setQueryTime(elapsed);
+            const transcriptSection = vRes.transcript?.transcriptText
+              ? `\n\n### Audio Transcript\n${vRes.transcript.transcriptText}`
+              : '';
+            const sheetImages = (vRes.contactSheets || []).map((url, idx) => ({
+              url,
+              title: `Contact Sheet ${idx + 1} (${vRes.metadata?.duration}s · ${vRes.sampledFps}fps)`,
+              domain: 'zulora.in'
+            }));
+            const videoContextRecord = {
+              filename: videoAnalysisFile.name,
+              cacheId: vRes.cacheId,
+              metadata: vRes.metadata,
+              timeline: vRes.timeline || '',
+              transcript: vRes.transcript || null,
+              analysis: vRes.analysis || '',
+              summary: videoSummaryText
+            };
+            const aiMsg = {
+              id: assistantId,
+              role: 'assistant',
+              content: `${vRes.analysis}${transcriptSection}\n\n*Analyzed ${vRes.frameCount || 0} adaptive frames (${vRes.sceneChangeCount || 0} scene changes) across ${vRes.metadata?.duration}s (${vRes.metadata?.width}×${vRes.metadata?.height}).*`,
+              timestamp: Date.now(),
+              model: 'Zulora 3.8 Flash · Video Analyst',
+              provider: 'Zulora Video Analyst',
+              images: sheetImages,
+              videoCacheId: vRes.cacheId,
+              videoContext: videoContextRecord,
+              queryTime: elapsed,
+              thinkingSteps: shouldShowThinkingBox ? [...thinkingSteps] : undefined
+            };
+            const finalMessages = [...newMessages.filter(m => m.id !== assistantId), aiMsg];
+            logMessage(aiMsg);
+            if (currentUser?.uid) {
+              saveUserConversationContext(currentUser.uid, sessionId, {
+                title: sessionTitle || `Video: ${videoAnalysisFile.name}`,
+                lastPrompt: basePrompt,
+                summary: videoSummaryText.slice(0, 500)
+              }).catch(() => {});
+            }
+            if (isRequestCurrent()) setMessages(finalMessages);
+            if (currentUser?.uid) firestoreService.saveChatSession(currentUser.uid, sessionId, { id: sessionId, title: sessionTitle, messages: finalMessages, videoContext: videoContextRecord, updatedAt: Date.now(), pending: false, generationState: 'complete' }).catch(() => {});
+            if (isRequestCurrent()) onUpdateSession?.({ id: sessionId, title: sessionTitle, messages: finalMessages, videoContext: videoContextRecord, updatedAt: Date.now(), pending: false, generationState: 'complete' });
+            return;
           }
-          if (isRequestCurrent()) setMessages(finalMessages);
-          if (currentUser?.uid) firestoreService.saveChatSession(currentUser.uid, sessionId, { id: sessionId, title: sessionTitle, messages: finalMessages, videoContext: videoContextRecord, updatedAt: Date.now(), pending: false, generationState: 'complete' }).catch(() => {});
-          if (isRequestCurrent()) onUpdateSession?.({ id: sessionId, title: sessionTitle, messages: finalMessages, videoContext: videoContextRecord, updatedAt: Date.now(), pending: false, generationState: 'complete' });
-          return;
         } catch (vErr) {
           if (vErr?.name === 'AbortError' || generationController.signal.aborted) throw vErr;
           if (vErr?.upgradeRequired) setIsPricingModalOpen(true);
           pushThinkingStep('Video skill fallback', 'done', vErr?.message || '');
-          // If the raw video was too large for /api/chat inline fallback or duration limit exceeded, surface an explicit helpful response instead of falling into a blind text chat fallback
-          if (vErr?.upgradeRequired || vErr?.status === 403 || vErr?.status === 413 || Number(videoAnalysisFile.size || 0) > MAX_INLINE_VIDEO_BYTES) {
+          if (!isReferenceBuildFromMedia && (vErr?.upgradeRequired || vErr?.status === 403 || vErr?.status === 413 || Number(videoAnalysisFile.size || 0) > MAX_INLINE_VIDEO_BYTES)) {
             const errMsg = {
               id: assistantId,
               role: 'assistant',
@@ -1676,6 +1684,11 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
             return;
           }
         }
+      }
+
+      if (hasImageAttach && isReferenceBuildFromMedia) {
+        pushThinkingStep('Translating uploaded reference images into interactive UI/3D architecture...', 'running');
+        fullPrompt += `\n\n[REFERENCE IMAGE-TO-BUILD DIRECTIVE]\nInspect every uploaded reference image closely and translate its visual aesthetic, palette, typography, spatial layout, lighting, procedural textures, and interactive mechanics into ONE complete, runnable high-token HTML5/JS/Three.js/SVG build inside a single \`\`\`html\`\`\` code block with zero truncation.`;
       }
 
       if (videoEditRequest && videoAttachFile) {
@@ -1782,6 +1795,9 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           'running'
         );
       }
+      if (codeGenerationRequest || isWebsiteGenerationPrompt(basePrompt) || isVideoGenIntent(basePrompt)) {
+        pushThinkingStep('Allocating high-token Zulora build engine (up to 65k tokens)...', 'running');
+      }
       let updateCodeTaskProgress = () => {};
       const generateModelResponse = () => apiRouter.generateChat(
         fullPrompt,
@@ -1789,6 +1805,8 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         {
           model: modelPreference,
           modelPreference: modelPreference,
+          planTier: isPro ? 'pro' : (userProfile?.planTier || 'free'),
+          isPro: Boolean(isPro),
           webSearch: enableWebSearch,
           simpleQuery,
           effortLevel,
@@ -2042,6 +2060,22 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         return;
       }
       console.error('Chat error:', error);
+      if (error.status === 429 && error.payload?.hydrogenLimitReached) {
+        const limitMsg = {
+          id: assistantId,
+          role: 'assistant',
+          content: String(error.message || 'You have reached your daily limit on Zulora 4 Hydrogen. Switch to Zulora 3.8 Flash, Zulora 3.5 Flash Lite, or upgrade to Pro.'),
+          timestamp: Date.now(),
+          model: 'Zulora 4 Hydrogen · Quota Notice',
+          provider: 'Zulora Quota',
+          hydrogenLimitNotice: true
+        };
+        const limitMessages = [...newMessages.filter(m => m.id !== assistantId), limitMsg];
+        if (isRequestCurrent()) setMessages(limitMessages);
+        if (currentUser?.uid) firestoreService.saveChatSession(currentUser.uid, sessionId, { ...pendingSession, messages: limitMessages, pending: false, generationState: 'complete', updatedAt: Date.now() }).catch(console.warn);
+        if (isRequestCurrent()) onUpdateSession?.({ ...pendingSession, messages: limitMessages, pending: false, generationState: 'complete', updatedAt: Date.now() });
+        return;
+      }
       if (error.status === 429 || (error.payload?.upgradeRequired && error.payload?.usage?.blocked)) {
         const quotaSession = { ...pendingSession, messages: newMessages, pending: false, generationState: 'error', updatedAt: Date.now() };
         if (currentUser?.uid) firestoreService.saveChatSession(currentUser.uid, sessionId, quotaSession).catch(console.warn);
@@ -2148,6 +2182,8 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
                       attachmentPreviews={messageMedia.get(msg.id) || []}
                       exportArtifacts={exportArtifactsMap.get(msg.id) || []}
                       onOpenBuilder={setBuilderArtifact}
+                      onSwitchModel={handleModelPreferenceChange}
+                      onOpenPricing={() => setIsPricingModalOpen(true)}
                     />
                     {isLastCompletedAssistant && !loading && (
                       <div className="w-full pl-0 sm:pl-11 pr-0 sm:pr-2 mt-1">

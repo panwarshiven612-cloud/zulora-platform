@@ -21,6 +21,8 @@ import { shouldAutoWebSearch, webSearch } from '../../../services/webSearch';
 import { smartBrowse, formatBrowseContext } from '../../../lib/search/webBrowser';
 import { classifySearchIntent } from '../../../lib/search/searchClassifier';
 import { toGeminiInlineData } from '../../../services/aiModels';
+import { buildHydrogenQuotaMessage, checkHydrogenDailyQuota, recordHydrogenDailyUsage } from '../../../lib/ai/quota';
+import { isHydrogenModel } from '../../../lib/ai/models';
 
 // Dynamic effort-level token budget resolver scaling up to 65,536 tokens
 function resolveEffortTokenBudget(effortLevel: string, coding: boolean = false): number {
@@ -123,24 +125,28 @@ async function streamFromGemini(
   const systemMessage = systemInstruction || messages.find(m => m.role === 'system')?.content || MASTER_SYSTEM_PROMPT;
   const normalizedRawModel = String(model || 'gemini-3.8-flash').trim().toLowerCase();
   const normalizedTargetModel =
-    normalizedRawModel === 'gemini-3.5-flash-lite' || normalizedRawModel.includes('3.5')
-      ? 'gemini-3.5-flash-lite'
-      : normalizedRawModel === 'gemini-3.6-flash' || normalizedRawModel.includes('3.6')
-        ? 'gemini-3.6-flash'
-        : normalizedRawModel === 'gemini-3.1-flash-lite' || normalizedRawModel.includes('3.1')
-          ? 'gemini-3.1-flash-lite'
-          : 'gemini-3.8-flash';
+    normalizedRawModel.includes('hydrogen')
+      ? 'gemini-4-hydrogen'
+      : normalizedRawModel === 'gemini-3.5-flash-lite' || normalizedRawModel.includes('3.5')
+        ? 'gemini-3.5-flash-lite'
+        : normalizedRawModel === 'gemini-3.6-flash' || normalizedRawModel.includes('3.6')
+          ? 'gemini-3.6-flash'
+          : normalizedRawModel === 'gemini-3.1-flash-lite' || normalizedRawModel.includes('3.1')
+            ? 'gemini-3.1-flash-lite'
+            : 'gemini-3.8-flash';
   const candidateModels = options.strictModel
-    ? (normalizedTargetModel === 'gemini-3.8-flash'
-        ? ['gemini-3.8-flash', 'gemini-3.6-flash']
-        : normalizedTargetModel === 'gemini-3.6-flash'
-          ? ['gemini-3.6-flash', 'gemini-3.8-flash']
-          : [normalizedTargetModel])
+    ? (normalizedTargetModel === 'gemini-4-hydrogen'
+        ? ['gemini-4-hydrogen', 'gemini-3.8-flash']
+        : normalizedTargetModel === 'gemini-3.8-flash'
+          ? ['gemini-3.8-flash', 'gemini-3.6-flash']
+          : normalizedTargetModel === 'gemini-3.6-flash'
+            ? ['gemini-3.6-flash', 'gemini-3.8-flash']
+            : [normalizedTargetModel])
     : normalizedTargetModel === 'gemini-3.5-flash-lite'
       ? ['gemini-3.5-flash-lite', 'gemini-3.8-flash']
       : ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
   const rotatedKeys = getRotatedKeys('gemini', GEMINI_KEYS, new Set(), true).slice(0, 3);
-  const timeoutMs = options.timeoutMs || (normalizedTargetModel === 'gemini-3.8-flash' || inlineParts.length > 0 ? HIGH_EFFORT_TIMEOUT_MS : LATENCY_TIMEOUT_MS);
+  const timeoutMs = options.timeoutMs || (normalizedTargetModel === 'gemini-4-hydrogen' || normalizedTargetModel === 'gemini-3.8-flash' || inlineParts.length > 0 ? HIGH_EFFORT_TIMEOUT_MS : LATENCY_TIMEOUT_MS);
 
   for (const targetModel of candidateModels) {
     for (let keyIdx = 0; keyIdx < rotatedKeys.length; keyIdx += 1) {
@@ -423,6 +429,28 @@ export async function POST(req: Request) {
   const { provider: initialProvider, model: initialModel, isAuto, strictModel, maxTokens, taskType, timeoutMs } = resolved;
   let provider = initialProvider;
   let model = initialModel;
+
+  // Enforce strict daily quota for Zulora 4 Hydrogen (5/day Free, 20/day Pro)
+  if (isHydrogenModel(model)) {
+    const uid = String((body as any).userId || '').trim();
+    const planTier = String((body as any).planTier || 'free').trim();
+    const hStatus = await checkHydrogenDailyQuota(uid || undefined, planTier, planTier.toLowerCase().includes('pro')).catch(() => null);
+    if (hStatus && !hStatus.allowed) {
+      return new Response(
+        JSON.stringify({
+          error: buildHydrogenQuotaMessage(hStatus),
+          hydrogenLimitReached: true,
+          usedCount: hStatus.used,
+          dailyLimit: hStatus.limit,
+          planTier: hStatus.tierLabel
+        }),
+        { status: 429, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (hStatus?.allowed && uid) {
+      recordHydrogenDailyUsage(uid).catch(() => {});
+    }
+  }
   const effortBudget = resolveEffortTokenBudget(effortLevel, taskType === 'coding' || Boolean(body.coding));
   const wantsStream = body.stream !== false;
 
@@ -565,7 +593,7 @@ export async function POST(req: Request) {
           enableWebSearch: wantsWebSearch && !searchSources.length && !hasAttachments && taskType !== 'coding',
           onResolved: ({ model: resolvedModel, keyIndex }) => {
             activeModel = resolvedModel;
-            activeProvider = `Google Gemini (Key #${keyIndex})`;
+            activeProvider = `Zulora Engine (Node #${keyIndex})`;
             emit('provider', { provider: activeProvider, model: activeModel });
           }
         } as any);
@@ -577,7 +605,7 @@ export async function POST(req: Request) {
           for (const gModel of ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.1-8b-instant']) {
             if (streamed) break;
             activeModel = gModel;
-            activeProvider = `Groq LPU (Key #${kIdx + 1})`;
+            activeProvider = `Zulora Turbo LPU (Node #${kIdx + 1})`;
             streamed = await streamFromOpenAiCompatible('https://api.groq.com/openai/v1/chat/completions', groqKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget);
             if (streamed) emit('provider', { provider: activeProvider, model: activeModel });
           }
@@ -601,7 +629,7 @@ export async function POST(req: Request) {
             const orKey = rotatedOrKeys[kIdx];
             if (streamed) break;
             activeModel = orModel;
-            activeProvider = `OpenRouter (Key #${kIdx + 1})`;
+            activeProvider = `Zulora Multi-Cloud (Node #${kIdx + 1})`;
             streamed = await streamFromOpenAiCompatible('https://openrouter.ai/api/v1/chat/completions', orKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget, orHeaders);
             if (streamed) emit('provider', { provider: activeProvider, model: activeModel });
           }
@@ -622,30 +650,30 @@ export async function POST(req: Request) {
         // Waterfall routing maintaining token continuity
         if (!isAuto) {
           if (provider === 'gemini') {
-            activeProvider = 'groq (Fallback)';
+            activeProvider = 'Zulora Turbo LPU (Fallback)';
             activeModel = 'llama-3.3-70b-versatile';
-            emit('provider', { provider: 'Groq LPU (Fallback)', model: activeModel });
+            emit('provider', { provider: activeProvider, model: activeModel });
             for (const groqKey of getRotatedKeys('groq', GROQ_KEYS)) {
               if (streamed) break;
               streamed = await streamFromOpenAiCompatible('https://api.groq.com/openai/v1/chat/completions', groqKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget);
             }
           } else if (provider === 'groq') {
-            activeProvider = 'Google Gemini (Fallback)';
+            activeProvider = 'Zulora Engine (Fallback)';
             activeModel = 'gemini-3.8-flash';
-            emit('provider', { provider: 'Google Gemini 3.8 Flash (Fallback)', model: activeModel });
+            emit('provider', { provider: activeProvider, model: activeModel });
             streamed = await streamFromGemini(messages, activeModel, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget);
           } else if (provider === 'openrouter') {
-            activeProvider = 'Google Gemini (Fallback)';
+            activeProvider = 'Zulora Engine (Fallback)';
             activeModel = 'gemini-3.8-flash';
-            emit('provider', { provider: 'Google Gemini 3.8 Flash (Fallback)', model: activeModel });
+            emit('provider', { provider: activeProvider, model: activeModel });
             streamed = await streamFromGemini(messages, activeModel, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget);
           }
         } else {
           // Auto Mode Waterfall
           if (taskType === 'simple') {
-            activeProvider = 'Groq LPU';
+            activeProvider = 'Zulora Turbo LPU';
             activeModel = 'llama-3.3-70b-versatile';
-            emit('provider', { provider: 'Groq LPU', model: activeModel });
+            emit('provider', { provider: activeProvider, model: activeModel });
             for (const groqKey of getRotatedKeys('groq', GROQ_KEYS)) {
               if (streamed) break;
               streamed = await streamFromOpenAiCompatible('https://api.groq.com/openai/v1/chat/completions', groqKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, 16384);
@@ -653,16 +681,16 @@ export async function POST(req: Request) {
           }
 
           if (!streamed) {
-            activeProvider = 'gemini';
+            activeProvider = 'Zulora 3.8 Flash';
             activeModel = 'gemini-3.8-flash';
-            emit('provider', { provider: 'Google Gemini 3.8 Flash', model: activeModel });
+            emit('provider', { provider: activeProvider, model: activeModel });
             streamed = await streamFromGemini(messages, activeModel, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget);
           }
 
           if (!streamed) {
-            activeProvider = 'groq';
+            activeProvider = 'Zulora Turbo LPU';
             activeModel = 'llama-3.3-70b-versatile';
-            emit('provider', { provider: 'Groq LPU', model: activeModel });
+            emit('provider', { provider: activeProvider, model: activeModel });
             for (const groqKey of getRotatedKeys('groq', GROQ_KEYS)) {
               if (streamed) break;
               streamed = await streamFromOpenAiCompatible('https://api.groq.com/openai/v1/chat/completions', groqKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget);
@@ -670,7 +698,7 @@ export async function POST(req: Request) {
           }
 
           if (!streamed) {
-            activeProvider = 'openrouter';
+            activeProvider = 'Zulora Multi-Cloud';
             const orHeaders = { 'HTTP-Referer': 'https://zulora.in', 'X-Title': 'Zulora AI' };
             for (const orModel of ['openrouter/auto', 'meta-llama/llama-3.3-70b-instruct:free', 'google/gemini-2.0-flash-exp:free', 'meta-llama/llama-3.3-70b-instruct']) {
               if (streamed) break;
@@ -679,7 +707,7 @@ export async function POST(req: Request) {
                 const orKey = rotatedOrKeys[kIdx];
                 if (streamed) break;
                 activeModel = orModel;
-                activeProvider = `OpenRouter (Key #${kIdx + 1})`;
+                activeProvider = `Zulora Multi-Cloud (Node #${kIdx + 1})`;
                 streamed = await streamFromOpenAiCompatible('https://openrouter.ai/api/v1/chat/completions', orKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget, orHeaders);
                 if (streamed) emit('provider', { provider: activeProvider, model: activeModel });
               }

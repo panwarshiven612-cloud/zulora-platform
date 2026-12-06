@@ -203,7 +203,18 @@ export function resolveModelRoute(
   const highEffort = effort === 'high' || effort === 'extra' || effort === 'max';
 
   // 1. Strict Explicit User Selection Overrides
-  if (raw === 'gemini-3.8-flash' || raw === 'gemini-3.8' || raw === 'gemini 3.8 flash' || raw === 'gemini 3.8' || raw === 'gemini' || raw === 'gemini flash' || raw === 'flash' || raw === 'think' || raw === 'pro' || raw.includes('3.8') || raw.includes('pro')) {
+  if (raw.includes('hydrogen') || raw === 'gemini-4-hydrogen' || raw === 'zulora-4-hydrogen' || raw === '4 hydrogen') {
+    return {
+      provider: 'gemini',
+      model: 'gemini-4-hydrogen',
+      isAuto: false,
+      strictModel: true,
+      maxTokens: CODE_GENERATION_MAX_TOKENS,
+      taskType: hasAttachments ? 'vision' : 'coding',
+      timeoutMs: HIGH_EFFORT_TIMEOUT_MS
+    };
+  }
+  if (raw === 'gemini-3.8-flash' || raw === 'gemini-3.8' || raw === 'zulora 3.8 flash' || raw === 'zulora 3.8' || raw === 'gemini 3.8 flash' || raw === 'gemini 3.8' || raw === 'gemini' || raw === 'gemini flash' || raw === 'flash' || raw === 'think' || raw === 'pro' || raw.includes('3.8') || raw.includes('pro')) {
     return {
       provider: 'gemini',
       model: 'gemini-3.8-flash',
@@ -214,7 +225,7 @@ export function resolveModelRoute(
       timeoutMs: HIGH_EFFORT_TIMEOUT_MS
     };
   }
-  if (raw === 'gemini-3.5-flash-lite' || raw === 'gemini-3.5' || raw === 'gemini 3.5 flash lite' || raw === 'flash lite' || raw === 'gemini lite' || raw === 'lite') {
+  if (raw === 'gemini-3.5-flash-lite' || raw === 'gemini-3.5' || raw === 'zulora 3.5 flash lite' || raw === 'gemini 3.5 flash lite' || raw === 'flash lite' || raw === 'zulora lite' || raw === 'gemini lite' || raw === 'lite') {
     return {
       provider: 'gemini',
       model: 'gemini-3.5-flash-lite',
@@ -225,10 +236,11 @@ export function resolveModelRoute(
       timeoutMs: hasAttachments ? HIGH_EFFORT_TIMEOUT_MS : LATENCY_TIMEOUT_MS
     };
   }
-  if (raw === 'gemini-3.6-flash' || raw === 'gemini-3.1-flash-lite') {
+  if (raw === 'gemini-3.6-flash' || raw === 'zulora 3.6 flash' || raw === 'zulora 3.6' || raw === 'gemini-3.1-flash-lite') {
+    const resolvedGemini = raw.includes('3.1') ? 'gemini-3.1-flash-lite' : 'gemini-3.6-flash';
     return {
       provider: 'gemini',
-      model: raw,
+      model: resolvedGemini,
       isAuto: false,
       strictModel: true,
       maxTokens: 32_768,
@@ -236,7 +248,7 @@ export function resolveModelRoute(
       timeoutMs: HIGH_EFFORT_TIMEOUT_MS
     };
   }
-  if ((raw === 'groq' || raw === 'groq lpu' || raw.includes('lpu') || raw.includes('groq')) && !hasAttachments) {
+  if ((raw === 'groq' || raw === 'groq lpu' || raw.includes('turbo lpu') || raw.includes('lpu') || raw.includes('groq')) && !hasAttachments) {
     return {
       provider: 'groq',
       model: 'llama-3.3-70b-versatile',
@@ -247,7 +259,7 @@ export function resolveModelRoute(
       timeoutMs: LATENCY_TIMEOUT_MS
     };
   }
-  if ((raw === 'openrouter' || raw === 'openrouter multi-provider' || raw.includes('openrouter')) && !hasAttachments) {
+  if ((raw === 'openrouter' || raw.includes('multi-cloud') || raw.includes('multi cloud') || raw === 'openrouter multi-provider' || raw.includes('openrouter')) && !hasAttachments) {
     return {
       provider: 'openrouter',
       model: 'meta-llama/llama-3.3-70b-instruct',

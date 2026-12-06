@@ -29,12 +29,14 @@ export const publishStreamFrame = (res, stepData) => {
 const CHAT_ORDER = ['groq', 'gemini', 'openrouter'];
 const GEMINI_FLASH_MODEL = 'gemini-3.8-flash';
 const GEMINI_CHAT_MODEL_FALLBACKS = Object.freeze([
+  'gemini-4-hydrogen',
   'gemini-3.8-flash',
   'gemini-3.5-flash-lite',
   GEMINI_PRO_MODEL_ID,
   'gemini-3.6-flash',
   'gemini-3.1-flash-lite'
 ]);
+const HYDROGEN_DAILY_LIMITS = Object.freeze({ free: 5, pro: 20, ultra: 50 });
 const CHAT_WINDOW_MS = 4 * 60 * 60 * 1000;
 const CHAT_REQUEST_LIMIT = 60;
 const TOKEN_LIMITS = { free: 70_000, pro: 200_000, ultra: 8_000_000 };
@@ -944,15 +946,57 @@ async function tryGemini(messages, options = {}) {
   return null;
 }
 
+async function enforceHydrogenDailyQuota(uid) {
+  if (!uid || !firestoreAdminCredentials()) {
+    return { allowed: true, used: 0, limit: HYDROGEN_DAILY_LIMITS.free, planTier: 'free' };
+  }
+  const adminToken = await firestoreAccessToken();
+  const projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || 'zulora-al';
+  const dateKey = `daily_${new Date().toISOString().slice(0, 10)}`;
+  const docName = `projects/${encodeURIComponent(projectId)}/databases/(default)/documents/users/${encodeURIComponent(uid)}/usage/${encodeURIComponent(dateKey)}`;
+  const docUrl = `https://firestore.googleapis.com/v1/${docName}`;
+
+  const [planResult, usageRes] = await Promise.all([
+    readPlan(uid),
+    fetchWithTimeout(docUrl, { headers: { Authorization: `Bearer ${adminToken}` } }, 5_000)
+  ]);
+  const tierRaw = String(planResult?.planTier || 'free').toLowerCase();
+  const planTier = tierRaw.includes('ultra') ? 'ultra' : tierRaw.includes('pro') ? 'pro' : 'free';
+  const limit = HYDROGEN_DAILY_LIMITS[planTier] || HYDROGEN_DAILY_LIMITS.free;
+
+  const existing = usageRes.ok ? await usageRes.json() : null;
+  const currentCount = Number(existing?.fields?.hydrogenCount?.integerValue || existing?.fields?.hydrogenCount?.doubleValue || 0) || 0;
+  if (currentCount >= limit) {
+    return { allowed: false, used: currentCount, limit, planTier, dateKey };
+  }
+
+  const nextCount = currentCount + 1;
+  await fetchWithTimeout(`${docUrl}?updateMask.fieldPaths=dateKey&updateMask.fieldPaths=hydrogenCount&updateMask.fieldPaths=updatedAt`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fields: {
+        dateKey: { stringValue: dateKey },
+        hydrogenCount: { integerValue: String(nextCount) },
+        updatedAt: { integerValue: String(Date.now()) }
+      }
+    })
+  }, 5_000).catch(() => {});
+
+  return { allowed: true, used: nextCount, limit, planTier, dateKey };
+}
+
 async function tryGeminiWithModelFallback(messages, options = {}) {
   const preferredModel = options.model || GEMINI_FLASH_MODEL;
-  // Cap model fallback list to max 2 fast candidates and never silently drop strict 3.8 to 3.5 Lite
+  // Cap model fallback list to max 2 fast candidates and never silently drop strict 4 Hydrogen / 3.8 to 3.5 Lite
   const fallbackList = options.strictModel
-    ? (preferredModel === 'gemini-3.8-flash'
-        ? ['gemini-3.8-flash', 'gemini-3.6-flash']
-        : preferredModel === 'gemini-3.6-flash'
-          ? ['gemini-3.6-flash', 'gemini-3.8-flash']
-          : [preferredModel])
+    ? (preferredModel === 'gemini-4-hydrogen'
+        ? ['gemini-4-hydrogen', 'gemini-3.8-flash']
+        : preferredModel === 'gemini-3.8-flash'
+          ? ['gemini-3.8-flash', 'gemini-3.6-flash']
+          : preferredModel === 'gemini-3.6-flash'
+            ? ['gemini-3.6-flash', 'gemini-3.8-flash']
+            : [preferredModel])
     : [...new Set([preferredModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite'])].slice(0, 2);
 
   // Pass 1: Try up to 3 healthy/cooling keys on the preferred model first
@@ -1042,11 +1086,15 @@ function normalizeModelPreference(value) {
   const geminiModel = normalizeGeminiModelId(raw);
   if (geminiModel) return geminiModel;
   const selected = raw.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  if (selected.includes('hydrogen') || selected === '4 hydrogen') return 'gemini-4-hydrogen';
   if (selected === 'think' || selected.includes('thinking') || selected.includes('3.5 pro ultra') || selected.includes('pro ultra') || /zulora 3\.1 pro(?: ultra)?/.test(selected)) return 'gemini-3.8-flash';
+  if (selected === 'zulora 3.8 flash' || selected === 'zulora 3.8' || selected === 'gemini 3.8' || selected === 'gemini 3.8 flash') return 'gemini-3.8-flash';
+  if (selected === 'zulora 3.6 flash' || selected === 'zulora 3.6' || selected === 'gemini 3.6' || selected === 'gemini 3.6 flash') return 'gemini-3.6-flash';
+  if (selected === 'zulora 3.5 flash lite' || selected === 'zulora lite' || selected === 'flash lite' || selected === 'gemini 3.5 flash lite') return 'gemini-3.5-flash-lite';
   if (selected === 'llama' || (selected.includes('llama') && /(?:70b|3\.3)/.test(selected))) return 'groq';
-  if (selected === 'groq' || selected.includes('groq') || selected.includes('turbo')) return 'groq';
+  if (selected === 'groq' || selected.includes('groq') || selected.includes('turbo lpu') || selected.includes('turbo')) return 'groq';
   if (selected.includes('cerebras')) return 'cerebras';
-  if (selected.includes('openrouter')) return 'openrouter';
+  if (selected.includes('openrouter') || selected.includes('multi cloud')) return 'openrouter';
   if (selected.includes('mistral')) return 'mistral';
   if (selected === 'flash' || selected.includes('gemini flash') || selected.includes('zulora flash')) return 'gemini-3.8-flash';
   if (selected === 'gemini') return 'gemini-3.8-flash';
@@ -1065,7 +1113,7 @@ async function generateChat(body, streamOptions = {}) {
   const requestedPreference = normalizeModelPreference(body.modelId || body.modelPreference || body.model);
   const effortLevel = String(body.effortLevel || 'medium').toLowerCase();
   const simpleQuery = body.simpleQuery === true;
-  const flagship = requestedPreference === 'gemini-3.8-flash' || requestedPreference === 'think';
+  const flagship = requestedPreference === 'gemini-4-hydrogen' || requestedPreference === 'gemini-3.8-flash' || requestedPreference === 'think';
   const latestUserPrompt = [...(Array.isArray(body.messages) ? body.messages : [])].reverse().find(message => message?.role === 'user')?.content || '';
   const websiteBuild = isWebsiteGenerationPrompt(latestUserPrompt);
   const coding = isCodeGenerationRequest({ messages: [{ role: 'user', content: latestUserPrompt }] });
@@ -1150,7 +1198,7 @@ async function generateChat(body, streamOptions = {}) {
     researchContext = `WEB GROUNDING INSTRUCTIONS: Use the retrieved live web evidence below to provide a detailed, accurate, structured answer. Cite claims inline ([1], [2]) and include clickable source links at the end.${searchImages.length ? ' Real web photographs are also displayed alongside your answer with domain attribution—reference them helpfully instead of saying you cannot show web photos.' : ''}\n\n${researchContext}`;
   }
 
-  const complex = ['pro', 'think', 'gemini-3.8-flash', 'high_reason', 'pro_314', 'pro_ultra'].includes(requestedPreference) ||
+  const complex = ['pro', 'think', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'high_reason', 'pro_314', 'pro_ultra'].includes(requestedPreference) ||
     ['high', 'extra', 'max'].includes(effortLevel) ||
     wantsWebSearch ||
     /\b(?:complex|think deeply|reason(?:ing)?|analy[sz]e|analysis|architecture|derive|evaluate|proof|step by step|high reason|diagram|portfolio|3d|three\.?js|webgl|game|animation)\b/i.test(latestUserPrompt);
@@ -1895,7 +1943,7 @@ export default async function handler(req, res) {
     if (!uid) return rejectRequest(401, 'Your sign-in session has expired. Sign in again.');
   }
   const preference = normalizeModelPreference(body.modelId || body.modelPreference || body.model);
-  const highTierRequest = preference === 'think' || preference === 'pro' || preference === 'gemini-3.1-pro-preview' || preference === 'gemini-3.8-flash';
+  const highTierRequest = preference === 'gemini-4-hydrogen' || preference === 'think' || preference === 'pro' || preference === 'gemini-3.1-pro-preview' || preference === 'gemini-3.8-flash';
   const flagshipRequest = type === 'chat' && highTierRequest && isCodeGenerationRequest(body);
 
   try {
@@ -1940,6 +1988,23 @@ export default async function handler(req, res) {
     if (!streamGuestChat && firestoreAdminCredentials()) {
       try {
         if (type === 'chat') {
+          if (preference === 'gemini-4-hydrogen') {
+            const hQuota = await enforceHydrogenDailyQuota(uid);
+            if (!hQuota.allowed) {
+              const tierLabel = hQuota.planTier === 'pro' ? 'Pro' : hQuota.planTier === 'ultra' ? 'Ultra' : 'Free';
+              return rejectRequest(
+                429,
+                `Daily Zulora 4 Hydrogen limit reached (${hQuota.used}/${hQuota.limit} used today on ${tierLabel} plan). Switch to Zulora 3.8 Flash, Zulora 3.5 Flash Lite, or upgrade to Pro for 20/day.`,
+                {
+                  hydrogenLimitReached: true,
+                  usedCount: hQuota.used,
+                  dailyLimit: hQuota.limit,
+                  planTier: hQuota.planTier
+                }
+              );
+            }
+          }
+
           if (preference === 'think' && !flagshipRequest) {
             const before = await readPlan(uid);
             profileTier = before.planTier;

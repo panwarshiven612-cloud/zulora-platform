@@ -16,6 +16,7 @@ import {
   Layers,
   ArrowUpRight
 } from 'lucide-react';
+import { formatZuloraModelDisplay } from '../../lib/ai/models';
 
 export interface ThinkingStep {
   label: string;
@@ -134,7 +135,7 @@ export const ThoughtProcess: React.FC<ThoughtProcessProps> = ({
             {model && (
               <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-semibold bg-violet-100 dark:bg-violet-900/40 text-violet-700 dark:text-violet-300">
                 <Cpu className="w-2.5 h-2.5" />
-                <span className="truncate max-w-[100px]">{model}</span>
+                <span className="truncate max-w-[140px]">{formatZuloraModelDisplay(model, provider)}</span>
               </span>
             )}
           </div>
@@ -236,7 +237,7 @@ export const ThoughtProcess: React.FC<ThoughtProcessProps> = ({
               <div className="mt-2 pt-2 border-t border-violet-100 dark:border-violet-900/40 flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
                 <span className="flex items-center gap-1">
                   <Zap className="w-3 h-3 text-amber-500" />
-                  <span>Engine: {provider || 'Zulora AI'} ({model || 'auto'})</span>
+                  <span>Engine: {formatZuloraModelDisplay(model || 'auto', provider || 'Zulora AI')}</span>
                 </span>
                 <span className="flex items-center gap-1">
                   <Layers className="w-3 h-3 text-violet-500" />

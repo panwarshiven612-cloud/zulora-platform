@@ -1,5 +1,6 @@
 import React from 'react';
 import { cleanMathAndFormatting } from '../../lib/formatters/cleanResponseText';
+import { formatZuloraModelDisplay } from '../../lib/ai/models';
 
 export interface ChatMessageProps {
   role: 'user' | 'assistant' | 'system';
@@ -11,19 +12,8 @@ export interface ChatMessageProps {
 }
 
 function modelBadgeLabel(model = '', provider = '') {
-  const modelId = String(model || '').trim();
-  const source = String(provider || '').trim();
-  if (!modelId) return '';
-  const readableModel = modelId
-    .replace(/^gemini-/i, 'Gemini ')
-    .replace(/[-_]+/g, ' ')
-    .replace(/\b(llama|flash|lite|pro|versatile|instruct|small|latest)\b/gi, word => `${word[0].toUpperCase()}${word.slice(1).toLowerCase()}`)
-    .replace(/\b(\d+(?:\.\d+)?)b\b/gi, '$1B');
-  const providerName = source.toLowerCase();
-  if (providerName.includes('groq')) return `Groq LPU (${readableModel})`;
-  if (providerName.includes('openrouter')) return `OpenRouter (${readableModel})`;
-  if (providerName.includes('gemini') || modelId.toLowerCase().startsWith('gemini-')) return readableModel;
-  return readableModel;
+  if (!String(model || '').trim() && !String(provider || '').trim()) return '';
+  return formatZuloraModelDisplay(model, provider);
 }
 
 /**

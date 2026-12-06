@@ -23,7 +23,7 @@ export const AUTO_OPTION: ModelOption = {
   id: 'auto',
   label: 'Auto (Smart Adaptive)',
   shortLabel: 'Auto',
-  description: 'Smart Route — Groq/Lite for instant text, Gemini 3.8 Flash for code & video',
+  description: 'Routes quick Q&A to Zulora 3.5 Flash Lite / Turbo LPU, and complex 3D/code builds to Zulora 3.8 Flash',
   icon: Sparkles,
   color: 'text-sky-500',
   badge: 'Adaptive',
@@ -32,18 +32,27 @@ export const AUTO_OPTION: ModelOption = {
 
 export const MANUAL_OPTIONS: ModelOption[] = [
   {
+    id: 'gemini-4-hydrogen',
+    label: 'Zulora 4 Hydrogen',
+    shortLabel: '4 Hydrogen',
+    description: 'Flagship deep-build engine (65k tokens) · 5/day Free, 20/day Pro',
+    icon: Sparkles,
+    color: 'text-violet-500',
+    badge: '5/day · 20 Pro'
+  },
+  {
     id: 'gemini-3.8-flash',
-    label: 'Gemini 3.8 Flash',
-    shortLabel: 'Gemini 3.8',
-    description: 'High token budget (65k) for complex coding, web building & deep research',
+    label: 'Zulora 3.8 Flash',
+    shortLabel: 'Zulora 3.8',
+    description: 'High token budget (65k) for 3D games, websites, animations & deep coding',
     icon: Zap,
     color: 'text-amber-500',
     badge: '65k Tokens'
   },
   {
     id: 'gemini-3.6-flash',
-    label: 'Gemini 3.6 Flash',
-    shortLabel: 'Gemini 3.6',
+    label: 'Zulora 3.6 Flash',
+    shortLabel: 'Zulora 3.6',
     description: 'Balanced multimodal speed and strong coding/reasoning quality',
     icon: Zap,
     color: 'text-cyan-500',
@@ -51,7 +60,7 @@ export const MANUAL_OPTIONS: ModelOption[] = [
   },
   {
     id: 'gemini-3.5-flash-lite',
-    label: 'Gemini 3.5 Flash Lite',
+    label: 'Zulora 3.5 Flash Lite',
     shortLabel: 'Flash Lite',
     description: 'Fast, lightweight reasoning for everyday standard tasks',
     icon: Sparkles,
@@ -60,18 +69,18 @@ export const MANUAL_OPTIONS: ModelOption[] = [
   },
   {
     id: 'groq',
-    label: 'Groq LPU (Ultra Speed)',
-    shortLabel: 'Groq LPU',
-    description: 'Sub-500ms hardware LPU acceleration',
+    label: 'Zulora Turbo LPU',
+    shortLabel: 'Turbo LPU',
+    description: 'Sub-500ms hardware LPU acceleration for instant text replies',
     icon: Gauge,
     color: 'text-orange-500',
     badge: 'Ultra Fast'
   },
   {
     id: 'openrouter',
-    label: 'OpenRouter Multi-Provider',
-    shortLabel: 'OpenRouter',
-    description: 'Decentralized open-source models with resilient fallback',
+    label: 'Zulora Multi-Cloud',
+    shortLabel: 'Multi-Cloud',
+    description: 'Decentralized multi-model routing with resilient failover',
     icon: Layers,
     color: 'text-indigo-500',
     badge: 'Multi-LLM'
@@ -121,11 +130,12 @@ export default function ModelSelector({
     const raw = String(modelPreference || 'auto').trim();
     const cur = raw.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
     if (cur === 'auto' || cur === 'zulora auto') return 'auto';
-    if (cur === 'gemini 3.8 flash' || cur === 'gemini 3.8' || cur === 'gemini' || cur === 'gemini-3.8-flash' || cur === 'think' || cur === 'pro' || cur === 'deep research') return 'gemini-3.8-flash';
-    if (cur === 'gemini 3.6 flash' || cur === 'gemini 3.6' || cur === 'gemini-3.6-flash') return 'gemini-3.6-flash';
-    if (cur === 'gemini 3.5 flash lite' || cur === 'gemini 3.5 flash' || cur === 'gemini 3.5' || cur === 'flash lite' || cur === 'gemini lite' || cur === 'gemini-3.5-flash-lite' || cur === 'lite') return 'gemini-3.5-flash-lite';
-    if (cur === 'groq' || cur === 'groq lpu' || cur === 'zulora lpu speed' || cur === 'zulora lpu') return 'groq';
-    if (cur === 'openrouter' || cur === 'openrouter multi provider' || cur === 'openrouter multi-provider') return 'openrouter';
+    if (cur.includes('hydrogen') || cur === 'gemini 4 hydrogen' || cur === 'zulora 4 hydrogen' || cur === '4 hydrogen') return 'gemini-4-hydrogen';
+    if (cur === 'gemini 3.8 flash' || cur === 'zulora 3.8 flash' || cur === 'zulora 3.8' || cur === 'gemini 3.8' || cur === 'gemini' || cur === 'gemini-3.8-flash' || cur === 'think' || cur === 'pro' || cur === 'deep research') return 'gemini-3.8-flash';
+    if (cur === 'gemini 3.6 flash' || cur === 'zulora 3.6 flash' || cur === 'zulora 3.6' || cur === 'gemini 3.6' || cur === 'gemini-3.6-flash') return 'gemini-3.6-flash';
+    if (cur === 'gemini 3.5 flash lite' || cur === 'zulora 3.5 flash lite' || cur === 'gemini 3.5 flash' || cur === 'gemini 3.5' || cur === 'flash lite' || cur === 'zulora lite' || cur === 'gemini lite' || cur === 'gemini-3.5-flash-lite' || cur === 'lite') return 'gemini-3.5-flash-lite';
+    if (cur === 'groq' || cur === 'groq lpu' || cur === 'zulora turbo lpu' || cur === 'turbo lpu' || cur === 'zulora lpu speed' || cur === 'zulora lpu') return 'groq';
+    if (cur === 'openrouter' || cur === 'zulora multi cloud' || cur === 'multi cloud' || cur === 'openrouter multi provider' || cur === 'openrouter multi-provider') return 'openrouter';
     return cur || 'auto';
   })();
 

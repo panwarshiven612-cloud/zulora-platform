@@ -397,7 +397,7 @@ export const RewardModal: React.FC<RewardModalProps> = ({ isOpen, onClose }) => 
                   <div className="w-full py-5 px-3 rounded-xl bg-gradient-to-tr from-sky-900/60 via-indigo-950/60 to-purple-900/60 border border-sky-500/30 mb-3 text-center">
                     <Crown className="w-10 h-10 text-amber-400 mx-auto mb-2 animate-bounce" />
                     <p className="font-extrabold text-sm text-white">Zulora Pro Ultra Experience</p>
-                    <p className="text-[11px] text-sky-200 mt-1">Unlock 65k Token Budget, Instant Groq LPU, and Ad-Free Superintelligence</p>
+                    <p className="text-[11px] text-sky-200 mt-1">Unlock 65k Token Budget, Instant Zulora Turbo LPU &amp; 20/day Zulora 4 Hydrogen</p>
                   </div>
                 )}
 
@@ -520,7 +520,7 @@ export const RewardModal: React.FC<RewardModalProps> = ({ isOpen, onClose }) => 
                 🎉 Congratulations! Pro Subscription Activated!
               </p>
               <p className="text-xs text-emerald-700 dark:text-emerald-300">
-                You now have 30 days of free Pro access with 40k-65k tokens for coding, instant Groq LPU, and an ad-free workspace.
+                You now have 30 days of free Pro access with 40k-65k tokens for coding, 20/day Zulora 4 Hydrogen runs, instant Zulora Turbo LPU, and an ad-free workspace.
               </p>
             </div>
           )}

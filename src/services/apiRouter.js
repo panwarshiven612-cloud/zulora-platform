@@ -28,6 +28,8 @@ import { AI_STUDIO_SYSTEM_PROMPT } from './aiStudioPrompt';
 import { GEMINI_FLASH_MODEL_ID, GEMINI_MODELS, GEMINI_PRO_MODEL_ID, isCodeGenerationPrompt, isWebsiteGenerationPrompt, normalizeGeminiModelId, toGeminiInlineData } from './aiModels';
 import { WEBSITE_BUILD_SYSTEM_PROMPT } from './websiteBuildPrompt';
 import { buildImagePrompt } from './imageGen';
+import { buildHydrogenQuotaMessage, checkHydrogenDailyQuota, recordHydrogenDailyUsage } from '../lib/ai/quota';
+import { isHydrogenModel } from '../lib/ai/models';
 
 // ─ SAFE ENVIRONMENT EXTRACTOR ─
 // Only browser-safe media variables are read here. Text-model credentials stay
@@ -367,13 +369,15 @@ const normalizeModelPreference = value => {
   const modelId = normalizeGeminiModelId(raw);
   if (modelId) return modelId;
   const selected = raw.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  if (selected.includes('hydrogen') || selected === '4 hydrogen') return 'gemini-4-hydrogen';
   if (selected === 'think' || selected.includes('thinking') || selected.includes('3.5 pro ultra') || selected.includes('pro ultra') || /zulora 3\.1 pro(?: ultra)?/.test(selected) || ['high reason', 'high reasoning', 'reasoning'].includes(selected)) return 'gemini-3.8-flash';
-  if (selected === 'gemini 3.8 flash' || selected === 'gemini 3.8' || selected === 'flash' || selected.includes('gemini flash') || selected.includes('zulora flash')) return 'gemini-3.8-flash';
-  if (selected === 'gemini 3.5 flash lite' || selected === 'gemini 3.5' || selected === 'flash lite' || selected === 'gemini lite' || selected === 'lite') return 'gemini-3.5-flash-lite';
+  if (selected === 'gemini 3.8 flash' || selected === 'zulora 3.8 flash' || selected === 'zulora 3.8' || selected === 'gemini 3.8' || selected === 'flash' || selected.includes('gemini flash') || selected.includes('zulora flash')) return 'gemini-3.8-flash';
+  if (selected === 'gemini 3.6 flash' || selected === 'zulora 3.6 flash' || selected === 'zulora 3.6' || selected === 'gemini 3.6') return 'gemini-3.6-flash';
+  if (selected === 'gemini 3.5 flash lite' || selected === 'zulora 3.5 flash lite' || selected === 'gemini 3.5' || selected === 'flash lite' || selected === 'zulora lite' || selected === 'gemini lite' || selected === 'lite') return 'gemini-3.5-flash-lite';
   if (selected === 'llama' || (selected.includes('llama') && /(?:70b|3\.3)/.test(selected))) return 'groq';
-  if (selected === 'groq' || selected.includes('groq') || selected.includes('turbo')) return 'groq';
+  if (selected === 'groq' || selected.includes('groq') || selected.includes('turbo lpu') || selected.includes('turbo')) return 'groq';
   if (selected.includes('cerebras')) return 'cerebras';
-  if (selected.includes('openrouter')) return 'openrouter';
+  if (selected.includes('openrouter') || selected.includes('multi cloud')) return 'openrouter';
   if (selected.includes('mistral')) return 'mistral';
   if (selected === 'gemini') return 'gemini-3.8-flash';
   if (selected === 'pro' || selected === 'pro 314' || selected === 'zulora pro 3.14') return 'gemini-3.8-flash';
@@ -658,13 +662,24 @@ export const apiRouter = {
     prompt = String(prompt || '').slice(-60_000);
 
     const requestedTier = normalizeModelPreference(options.model);
+    if (isHydrogenModel(requestedTier)) {
+      const hQuota = await checkHydrogenDailyQuota(options.userId || options.currentUser?.uid, options.planTier || 'free', Boolean(options.isPro)).catch(() => null);
+      if (hQuota && !hQuota.allowed) {
+        throw new GenerationApiError(buildHydrogenQuotaMessage(hQuota), 429, {
+          hydrogenLimitReached: true,
+          usedCount: hQuota.used,
+          dailyLimit: hQuota.limit,
+          planTier: hQuota.tierLabel
+        });
+      }
+    }
     const hasMediaAttachments = (options.attachments || []).some(item => /^(?:image|video)\//i.test(String(item.mimeType || '')));
     const vision = hasMediaAttachments;
     const coding = isCodingPrompt(prompt);
     const websiteBuild = isWebsiteGenerationPrompt(prompt);
     const simpleQuery = Boolean(options.simpleQuery);
     const directGeminiModel = String(requestedTier).startsWith('gemini-');
-    const flagship = requestedTier === 'think' || requestedTier === 'gemini-2.5-pro' || requestedTier === 'gemini-3.8-flash';
+    const flagship = requestedTier === 'gemini-4-hydrogen' || requestedTier === 'think' || requestedTier === 'gemini-2.5-pro' || requestedTier === 'gemini-3.8-flash';
     const isMotionOrResearch = /\b(?:video|animation|motion|motion\s*graphics?|render|timeline|storyboard|gsap|canvas|keyframe|1080x1920|9:16|mp4|ffmpeg|ui\/ux\s*animation|lottie|threejs|three\.?js|webgl|shader|kinetic|3d\s*game|game|physics|simulation|research|deep\s*dive|in-depth|cite|citation|paper|sources|benchmark|analysis|audit|compare|investigate|thorough|diagram|html5|svg)\b/i.test(prompt);
     const effortNorm = String(options.effortLevel || options.effort || 'medium').toLowerCase();
     const isComplex = coding || websiteBuild || isMotionOrResearch || vision || effortNorm === 'high' || effortNorm === 'extra' || effortNorm === 'max';
@@ -767,6 +782,9 @@ export const apiRouter = {
           ...(mergedSources.length ? { sources: mergedSources } : {}),
           ...(mergedImages.length ? { images: mergedImages } : {})
         };
+        if (isHydrogenModel(requestedTier) || isHydrogenModel(streamOutput.model)) {
+          recordHydrogenDailyUsage(options.userId || options.currentUser?.uid).catch(() => {});
+        }
         return await syncUsage(streamOutput, 'chat', options.currentUser);
       }
       if (options.guestMode && !options.currentUser?.uid && !import.meta.env.DEV) {

@@ -135,7 +135,7 @@ function normalizeAdDoc(id: string, data: any, sourceCollection: string): Custom
 export const DEFAULT_PROMO_AD: CustomAd = {
   id: 'zulora_official_pro_spotlight',
   title: 'Zulora AI Pro & Superintelligence',
-  description: 'Unlock 65,000 token execution budget, Gemini 3.8 Flash, instant Groq LPU hardware, and ad-free browsing!',
+  description: 'Unlock 65,000 token execution budget, Zulora 4 Hydrogen (20/day), Zulora 3.8 Flash, instant Zulora Turbo LPU, and ad-free browsing!',
   imageUrl: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=1200&q=80',
   targetUrl: 'https://zulora.in/pricing',
   ctaText: 'Upgrade to Pro',
