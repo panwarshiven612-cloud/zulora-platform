@@ -1,5 +1,7 @@
 import videoEditHandler from '../../../../../server/handlers/video-edit.js';
 
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
 
 export async function POST(req: Request) {

@@ -47,32 +47,65 @@ async function resolveUserPlanTier(uid) {
 
 async function runGeminiMultimodalPass(parts, systemPrompt, userPrompt) {
   const candidates = apiKeyPool.candidates('gemini', { includeCooling: true });
-  for (const { key, index } of candidates) {
-    try {
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${key}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          system_instruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: 'user', parts: [...parts, { text: userPrompt }] }],
-          generationConfig: { temperature: 0.2, maxOutputTokens: 16_384 }
-        })
-      });
-      if (!response.ok) {
+  for (const targetModel of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']) {
+    for (const { key, index } of candidates) {
+      try {
+        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent?key=${key}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            system_instruction: { parts: [{ text: systemPrompt }] },
+            contents: [{ role: 'user', parts: [...parts, { text: userPrompt }] }],
+            generationConfig: { temperature: 0.2, maxOutputTokens: 16_384 }
+          })
+        });
+        if (!response.ok) {
+          apiKeyPool.failed('gemini', index);
+          continue;
+        }
+        const data = await response.json();
+        const text = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim();
+        if (text) {
+          apiKeyPool.succeeded('gemini', index);
+          return text;
+        }
+      } catch {
         apiKeyPool.failed('gemini', index);
-        continue;
       }
-      const data = await response.json();
-      const text = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim();
-      if (text) {
-        apiKeyPool.succeeded('gemini', index);
-        return text;
-      }
-    } catch {
-      apiKeyPool.failed('gemini', index);
     }
   }
   return '';
+}
+
+function normalizeClientSheets(rawSheets = []) {
+  return (Array.isArray(rawSheets) ? rawSheets : [])
+    .map(item => {
+      const s = typeof item === 'string' ? item : String(item?.dataUrl || item?.url || '');
+      const m = s.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,([A-Za-z0-9+/=\r\n]+)$/);
+      return m ? { dataUrl: s, mimeType: m[1], base64: m[2].replace(/\s/g, '') } : null;
+    })
+    .filter(Boolean);
+}
+
+function normalizeClientFrames(rawFrames = []) {
+  return (Array.isArray(rawFrames) ? rawFrames : [])
+    .map((item, idx) => {
+      const rawUrl = String(item?.dataUrl || '');
+      const rawB64 = String(item?.base64 || '').replace(/\s/g, '');
+      const match = rawUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,([A-Za-z0-9+/=\r\n]+)$/);
+      const base64 = rawB64 || (match ? match[2].replace(/\s/g, '') : '');
+      const mimeType = String(item?.mimeType || match?.[1] || 'image/jpeg');
+      if (!base64) return null;
+      return {
+        index: idx,
+        timestampSec: Number(item?.timestampSec) || 0,
+        timestamp: String(item?.timestamp || '00:00'),
+        mimeType,
+        base64,
+        dataUrl: rawUrl || `data:${mimeType};base64,${base64}`
+      };
+    })
+    .filter(Boolean);
 }
 
 export default async function handler(req, res) {
@@ -111,24 +144,29 @@ export default async function handler(req, res) {
   }
 
   const rawDataUrl = String(body.videoBase64 || body.video || '');
+  const videoUrl = String(body.videoUrl || '').trim();
+  const clientSheets = normalizeClientSheets(body.contactSheets);
+  const clientFrames = normalizeClientFrames(body.clientFrames || body.frames);
+  const hasClientMedia = clientSheets.length > 0 || clientFrames.length > 0;
   const filename = String(body.filename || body.name || 'upload.mp4');
   const question = String(body.prompt || body.question || 'Provide a complete chronological timeline, motion summary, and spoken transcript analysis of this video.').trim();
-  const base64Match = rawDataUrl.match(/^(?:data:([^;]+);base64,)?([A-Za-z0-9+/=\r\n]+)$/);
-  if (!base64Match || !base64Match[2]) {
+  const base64Match = rawDataUrl ? rawDataUrl.match(/^(?:data:([^;]+);base64,)?([A-Za-z0-9+/=\r\n]+)$/) : null;
+
+  if (!base64Match?.[2] && !videoUrl && !hasClientMedia) {
     return respond(res, 400, { error: 'Upload a valid MP4, MOV, WEBM, or MKV video payload.' });
   }
 
-  const mimeType = base64Match[1] || String(body.mimeType || 'video/mp4');
-  let ext;
+  const mimeType = base64Match?.[1] || String(body.mimeType || 'video/mp4');
+  let ext = 'mp4';
   try {
     ext = validateVideoUploadFormat(filename, mimeType);
   } catch (err) {
-    return respond(res, err.status || 400, { error: err.message });
+    if (!hasClientMedia) return respond(res, err.status || 400, { error: err.message });
   }
 
-  const videoBuffer = Buffer.from(base64Match[2], 'base64');
-  if (videoBuffer.length < 512) {
-    return respond(res, 400, { error: 'Uploaded video file is empty or unreadable.' });
+  let videoBuffer = base64Match?.[2] ? Buffer.from(base64Match[2], 'base64') : null;
+  if (videoBuffer && videoBuffer.length < 512) {
+    videoBuffer = null;
   }
 
   const wantsSse = Boolean(body.stream);
@@ -148,37 +186,92 @@ export default async function handler(req, res) {
   const tempVideoPath = join(workDir, `input.${ext}`);
 
   try {
-    await writeFile(tempVideoPath, videoBuffer);
-    emitProgress('Probing video metadata...', 10);
-    const metadata = await probeVideoMetadata(tempVideoPath);
     const tier = await resolveUserPlanTier(uid);
     const maxAllowedSeconds = TIER_VIDEO_LIMIT_SECONDS[tier] || TIER_VIDEO_LIMIT_SECONDS.free;
 
-    if (metadata.duration > maxAllowedSeconds) {
-      const upgradeError = {
-        error: `Video duration (${metadata.duration.toFixed(1)}s) exceeds your ${tier.toUpperCase()} plan limit of ${maxAllowedSeconds}s.`,
-        upgradeRequired: tier === 'free',
-        duration: metadata.duration,
-        maxAllowedSeconds,
-        planTier: tier
-      };
-      if (wantsSse) {
-        res.write(`event: error\ndata: ${JSON.stringify(upgradeError)}\n\n`);
-        return res.end();
+    if (!videoBuffer && videoUrl && /^https:\/\//i.test(videoUrl)) {
+      emitProgress('Fetching uploaded video stream...', 10);
+      const urlResp = await fetch(videoUrl).catch(() => null);
+      if (urlResp?.ok) {
+        const arrBuf = await urlResp.arrayBuffer();
+        if (arrBuf.byteLength >= 512 && arrBuf.byteLength <= 48 * 1024 * 1024) {
+          videoBuffer = Buffer.from(arrBuf);
+        }
       }
-      return respond(res, 403, upgradeError);
     }
 
-    emitProgress('Extracting frames...', 30);
-    const extracted = await extractFramesAndContactSheets(tempVideoPath, metadata, workDir);
+    let metadata;
+    let extracted;
+    let audioResult = { hasSpeech: false, transcriptText: 'No speech detected in uploaded clip.', segments: [] };
 
-    emitProgress('Transcribing audio...', 55);
-    const audioResult = await extractAudioWavAndTranscribe(tempVideoPath, metadata, workDir);
+    if (videoBuffer) {
+      await writeFile(tempVideoPath, videoBuffer);
+      emitProgress('Probing video metadata...', 14);
+      metadata = await probeVideoMetadata(tempVideoPath);
+
+      if (metadata.duration > maxAllowedSeconds) {
+        const upgradeError = {
+          error: `Video duration (${metadata.duration.toFixed(1)}s) exceeds your ${tier.toUpperCase()} plan limit of ${maxAllowedSeconds}s.`,
+          upgradeRequired: tier === 'free',
+          duration: metadata.duration,
+          maxAllowedSeconds,
+          planTier: tier
+        };
+        if (wantsSse) {
+          res.write(`event: error\ndata: ${JSON.stringify(upgradeError)}\n\n`);
+          return res.end();
+        }
+        return respond(res, 403, upgradeError);
+      }
+
+      emitProgress('Extracting frames...', 32);
+      extracted = await extractFramesAndContactSheets(tempVideoPath, metadata, workDir);
+
+      emitProgress('Transcribing audio...', 55);
+      audioResult = await extractAudioWavAndTranscribe(tempVideoPath, metadata, workDir);
+    } else {
+      // Fast zero-413 path using browser-extracted timestamped contact sheets & keyframes
+      const clientMeta = body.metadata || {};
+      metadata = {
+        duration: Number(clientMeta.duration) || 8,
+        fps: Number(clientMeta.fps) || 30,
+        width: Number(clientMeta.width) || 1280,
+        height: Number(clientMeta.height) || 720,
+        hasAudio: Boolean(clientMeta.hasAudio)
+      };
+      if (metadata.duration > maxAllowedSeconds) {
+        const upgradeError = {
+          error: `Video duration (${metadata.duration.toFixed(1)}s) exceeds your ${tier.toUpperCase()} plan limit of ${maxAllowedSeconds}s.`,
+          upgradeRequired: tier === 'free',
+          duration: metadata.duration,
+          maxAllowedSeconds,
+          planTier: tier
+        };
+        if (wantsSse) {
+          res.write(`event: error\ndata: ${JSON.stringify(upgradeError)}\n\n`);
+          return res.end();
+        }
+        return respond(res, 403, upgradeError);
+      }
+      extracted = {
+        fps: Number(body.sampledFps) || 1,
+        frames: clientFrames,
+        sceneFrames: clientFrames,
+        contactSheets: clientSheets
+      };
+      audioResult = {
+        hasSpeech: false,
+        transcriptText: metadata.hasAudio
+          ? 'Visual frames analyzed directly (audio track present; ask for a short trim if word-for-word audio transcript is required).'
+          : 'No speech detected.',
+        segments: []
+      };
+    }
 
     emitProgress('Analyzing timeline...', 75);
     const visualParts = (extracted.contactSheets.length
-      ? extracted.contactSheets.map(s => ({ inlineData: { mimeType: 'image/jpeg', data: s.base64 } }))
-      : extracted.frames.slice(0, 12).map(f => ({ inlineData: { mimeType: 'image/jpeg', data: f.base64 } })));
+      ? extracted.contactSheets.map(s => ({ inlineData: { mimeType: s.mimeType || 'image/jpeg', data: s.base64 } }))
+      : extracted.frames.slice(0, 12).map(f => ({ inlineData: { mimeType: f.mimeType || 'image/jpeg', data: f.base64 } })));
 
     // Pass 1: Chronological Timeline across contact sheets / scene keyframes
     const timelinePass = await runGeminiMultimodalPass(
@@ -189,8 +282,8 @@ export default async function handler(req, res) {
 
     // Pass 2: Neighboring frame motion & state delta + merged transcript
     const motionParts = extracted.sceneFrames.length
-      ? extracted.sceneFrames.slice(0, 8).map(f => ({ inlineData: { mimeType: 'image/jpeg', data: f.base64 } }))
-      : extracted.frames.filter((_, i) => i % Math.max(1, Math.floor(extracted.frames.length / 8)) === 0).slice(0, 8).map(f => ({ inlineData: { mimeType: 'image/jpeg', data: f.base64 } }));
+      ? extracted.sceneFrames.slice(0, 8).map(f => ({ inlineData: { mimeType: f.mimeType || 'image/jpeg', data: f.base64 } }))
+      : extracted.frames.filter((_, i) => i % Math.max(1, Math.floor(extracted.frames.length / 8)) === 0).slice(0, 8).map(f => ({ inlineData: { mimeType: f.mimeType || 'image/jpeg', data: f.base64 } }));
 
     const mergedAnalysis = await runGeminiMultimodalPass(
       [...visualParts.slice(0, 2), ...motionParts.slice(0, 6)],
@@ -203,7 +296,12 @@ export default async function handler(req, res) {
     );
 
     const cacheId = `vcache_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    await cacheVideoForFollowup(cacheId, videoBuffer, ext, metadata, workDir);
+    if (videoBuffer) {
+      await cacheVideoForFollowup(cacheId, videoBuffer, ext, metadata, workDir);
+    } else {
+      const { rm } = await import('node:fs/promises');
+      await rm(workDir, { recursive: true, force: true }).catch(() => {});
+    }
 
     const payload = {
       ok: true,
@@ -217,7 +315,7 @@ export default async function handler(req, res) {
       contactSheets: extracted.contactSheets.map(s => s.dataUrl),
       transcript: audioResult,
       timeline: timelinePass,
-      analysis: mergedAnalysis || timelinePass || 'Video processed. Ask follow-up questions or inspect specific timestamps.'
+      analysis: mergedAnalysis || timelinePass || 'Video frames analyzed. Ask follow-up questions about any moment in the clip.'
     };
 
     emitProgress('Analysis complete', 100);

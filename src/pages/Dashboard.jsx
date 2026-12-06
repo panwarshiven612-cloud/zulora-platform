@@ -337,6 +337,8 @@ export const Dashboard = ({
         isOpen={isVoiceModalOpen}
         onClose={() => setIsVoiceModalOpen(false)}
         currentUser={currentUser}
+        sessionMessages={activeSession?.messages || []}
+        videoContext={activeSession?.videoContext || null}
         onNewTurn={turn => {
           if (currentUser?.uid) {
             const sid = activeSession?.id || `chat_${Date.now()}`;

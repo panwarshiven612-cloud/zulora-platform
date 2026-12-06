@@ -706,13 +706,15 @@ async function tryOpenAiProvider(provider, messages, options = {}) {
     openrouter: {
       url: 'https://openrouter.ai/api/v1/chat/completions',
       models: [
-        options.model || 'meta-llama/llama-3.3-70b-instruct',
+        options.model || 'openrouter/auto',
+        'openrouter/auto',
+        'meta-llama/llama-3.3-70b-instruct:free',
+        'google/gemini-2.0-flash-exp:free',
+        'mistralai/mistral-small-3.1-24b-instruct:free',
+        'deepseek/deepseek-chat-v3-0324:free',
         'meta-llama/llama-3.3-70b-instruct',
         'qwen/qwen-2.5-72b-instruct',
-        'google/gemini-2.0-flash-001',
-        'mistralai/mistral-nemo',
-        'meta-llama/llama-3.3-70b-instruct:free',
-        'meta-llama/llama-4-maverick:free'
+        'google/gemini-2.0-flash-001'
       ].filter((m, idx, arr) => arr.indexOf(m) === idx),
       label: 'OpenRouter',
       extraHeaders: { 'HTTP-Referer': 'https://zulora.in', 'X-Title': 'Zulora AI' }
@@ -764,18 +766,21 @@ async function tryOpenAiProvider(provider, messages, options = {}) {
           }
           if (typeof text === 'string' && (text.trim() || (options.stream && options.streamState?.sent))) {
             apiKeyPool.succeeded(provider, index);
-            return { text: text.trim(), tokenUsage, provider: config.label, model: modelName };
+            return { text: text.trim(), tokenUsage, provider: `${config.label} (Key #${index + 1})`, model: modelName };
           }
         }
         const errSnippet = await response.text().catch(() => '');
         console.warn(`${config.label} (${modelName}) HTTP ${response.status}: ${errSnippet.slice(0, 140)}`);
+        if (response.status === 400 || response.status === 402 || response.status === 404) {
+          // Model/credit mismatch for this model ID; advance to next model without poisoning healthy key
+          apiKeyPool.advance(provider, index);
+          break;
+        }
         if (response.status === 401 || response.status === 429 || response.status >= 500) {
           apiKeyPool.failed(provider, index, parseRetryAfter(response));
         } else {
           apiKeyPool.advance(provider, index);
         }
-        // If this model itself is unsupported/paid on this account (400/402/404), advance quickly to next model
-        if (response.status === 400 || response.status === 402 || response.status === 404) break;
       } catch (error) {
         if (options.signal?.aborted) throw error;
         console.warn(`${config.label} (${modelName}) error:`, error.message);
@@ -1146,6 +1151,7 @@ async function generateChat(body, streamOptions = {}) {
 
   const systemPrompt = [
     buildSystemPrompt(body.contextMemory, new Date(), body.aiBrain, body.userVault),
+    body.personalMemory ? String(body.personalMemory) : '',
     flagship || isHeavyTask ? FLAGSHIP_SYSTEM_PROMPT : '',
     body.studioMode ? AI_STUDIO_SYSTEM_PROMPT : '',
     websiteBuild ? WEBSITE_BUILD_SYSTEM_PROMPT : '',
@@ -1166,11 +1172,12 @@ async function generateChat(body, streamOptions = {}) {
       : 'gemini-3.8-flash';
   const groqModel = 'llama-3.3-70b-versatile';
 
-  // Route strictly: honor user choice without silent downgrades to 3.5 Lite
+  // Auto Mode: fast lightweight queries -> Gemini 3.5 Flash Lite first; complex/coding/reasoning/research/vision -> Gemini 3.8 Flash (65k tokens).
+  // Manual selection: honor user's explicit provider/model cleanly across rotated keys.
   const order = vision
     ? ['gemini']
     : requestedPreference === 'auto'
-      ? (isHeavyTask || wantsWebSearch ? ['gemini', 'openrouter', 'groq'] : ['groq', 'gemini', 'openrouter'])
+      ? (isHeavyTask || wantsWebSearch ? ['gemini', 'openrouter', 'groq'] : ['gemini', 'groq', 'openrouter'])
       : chooseChatOrder(preference);
 
   const resolvedMaxTokens = body.guestDemo && !coding && !websiteBuild

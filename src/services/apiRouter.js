@@ -653,13 +653,14 @@ export const apiRouter = {
     prompt = String(prompt || '').slice(-60_000);
 
     const requestedTier = normalizeModelPreference(options.model);
-    const vision = (options.attachments || []).some(item => String(item.mimeType || '').startsWith('image/'));
+    const hasMediaAttachments = (options.attachments || []).some(item => /^(?:image|video)\//i.test(String(item.mimeType || '')));
+    const vision = hasMediaAttachments;
     const coding = isCodingPrompt(prompt);
     const websiteBuild = isWebsiteGenerationPrompt(prompt);
     const simpleQuery = Boolean(options.simpleQuery);
     const directGeminiModel = String(requestedTier).startsWith('gemini-');
     const flagship = requestedTier === 'think' || requestedTier === 'gemini-2.5-pro' || requestedTier === 'gemini-3.8-flash';
-    const isMotionOrResearch = /\b(?:video|animation|motion|motion\s*graphics?|render|timeline|storyboard|gsap|canvas|keyframe|1080x1920|9:16|mp4|ffmpeg|ui\/ux\s*animation|lottie|threejs|three\.?js|webgl|shader|kinetic|3d\s*game|game|physics|simulation|research|deep\s*dive|in-depth|cite|citation|paper|sources|benchmark|analysis|audit|compare|investigate|thorough|diagram)\b/i.test(prompt);
+    const isMotionOrResearch = /\b(?:video|animation|motion|motion\s*graphics?|render|timeline|storyboard|gsap|canvas|keyframe|1080x1920|9:16|mp4|ffmpeg|ui\/ux\s*animation|lottie|threejs|three\.?js|webgl|shader|kinetic|3d\s*game|game|physics|simulation|research|deep\s*dive|in-depth|cite|citation|paper|sources|benchmark|analysis|audit|compare|investigate|thorough|diagram|html5|svg)\b/i.test(prompt);
     const effortNorm = String(options.effortLevel || options.effort || 'medium').toLowerCase();
     const isComplex = coding || websiteBuild || isMotionOrResearch || vision || effortNorm === 'high' || effortNorm === 'extra' || effortNorm === 'max';
     const strictModel = requestedTier !== 'auto';
@@ -720,6 +721,7 @@ export const apiRouter = {
       const chatPayload = {
         messages,
         contextMemory: options.contextMemory,
+        personalMemory: options.personalMemory || '',
         aiBrain: options.aiBrain || null,
         userVault: options.userVault || null,
         studioMode: Boolean(options.studioMode),
@@ -767,6 +769,7 @@ export const apiRouter = {
       }
     } catch (error) {
       if (options.signal?.aborted) throw error;
+      if (error instanceof GenerationApiError && error.status === 413) throw error;
       if (isQuotaAuthorityError(error) || (options.guestMode && !import.meta.env.DEV)) throw error;
       if (options.onToken && emittedStreamTokens) {
         options.onReset?.();

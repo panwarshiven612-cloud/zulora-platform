@@ -81,7 +81,7 @@ import BuilderWorkspace from './builder/BuilderWorkspace';
 import FileDownloadCard from './chat/FileDownloadCard';
 import { detectRequestedExportFormats, generateExportArtifact } from '../lib/files/generator';
 import { parseReminderRequest, createReminder, syncAndArmReminders } from '../services/reminderService';
-import { analyzeUploadedVideo } from '../lib/video/processor';
+import { analyzeUploadedVideo, buildVideoContextSummary, MAX_INLINE_VIDEO_BYTES } from '../lib/video/processor';
 
 /* ============================================================
    CONSTANTS
@@ -1170,7 +1170,10 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
     // third-party model provider in a later chat turn.
     return messages
       .filter(message => message.provider !== 'Native API Connectors')
-      .map(message => ({ role: message.role, content: message.content }));
+      .map(message => {
+        const videoNote = message?.videoContext?.summary ? `\n\n${message.videoContext.summary}` : '';
+        return { role: message.role, content: `${String(message.content || '')}${videoNote}`.trim() };
+      });
   }, [messages]);
 
   const sendMessage = useCallback(async (promptOverride = null) => {
@@ -1210,7 +1213,8 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
     }
 
     const codeGenerationRequest = isCodeGenerationPrompt(basePrompt);
-    const simpleQuery = isSimpleChatRequest(basePrompt, { attachments, webSearch: enableWebSearch });
+    const hasSessionVideoContext = Boolean(activeSession?.videoContext?.summary || messages.some(m => m?.videoContext?.summary));
+    const simpleQuery = !hasSessionVideoContext && isSimpleChatRequest(basePrompt, { attachments: activeAttachedFiles, webSearch: enableWebSearch });
     const generationController = new AbortController();
     activeGenerationControllerRef.current = generationController;
     setMediaAnalysisStatus('');
@@ -1257,7 +1261,10 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           const mimeType = base64.match(/^data:([^;]+);base64,/)?.[1] || attachmentMimeType(file);
           return { name: file.name, mimeType, base64 };
         }));
-        const inlineVideos = await Promise.all(directVideoFiles.map(async file => ({
+        // Never inline raw videos larger than MAX_INLINE_VIDEO_BYTES into /api/chat (prevents HTTP 413);
+        // larger videos are extracted into compact contact sheets/frames by analyzeUploadedVideo.
+        const smallInlineVideos = directVideoFiles.filter(file => Number(file.size || 0) <= MAX_INLINE_VIDEO_BYTES);
+        const inlineVideos = await Promise.all(smallInlineVideos.map(async file => ({
           name: file.name,
           mimeType: attachmentMimeType(file),
           base64: await getAttachmentDataUrl(file, generationController.signal)
@@ -1266,7 +1273,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         if (pdfFiles.length) {
           fullPrompt += `\n\nAttached PDF document${pdfFiles.length === 1 ? '' : 's'}: ${pdfFiles.map(file => file.name).join(', ')}. Use the document content to answer the user's question.`;
         }
-        if (directVideoFiles.length) {
+        if (directVideoFiles.length && smallInlineVideos.length === directVideoFiles.length) {
           fullPrompt += `\n\nThe original video file${directVideoFiles.length === 1 ? ' is' : 's are'} attached as native multimodal input. Analyze the video content directly.`;
         }
         if (textFiles.length > 0) {
@@ -1500,7 +1507,11 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         });
       }
       persistGenerationSnapshot(true);
-      const contextMessages = buildContextMessages();
+      const baseContextMessages = buildContextMessages();
+      const sessionVideoSummary = activeSession?.videoContext?.summary;
+      const contextMessages = sessionVideoSummary && !baseContextMessages.some(m => String(m.content || '').includes(sessionVideoSummary.slice(0, 60)))
+        ? [{ role: 'assistant', content: sessionVideoSummary }, ...baseContextMessages]
+        : baseContextMessages;
       let personalMemoryPrompt = '';
       const [contextMemory, aiBrain, userVault] = !simpleQuery && currentUser?.uid
         ? await Promise.all([
@@ -1542,7 +1553,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         hasAttachments: hasImageAttach || attachmentPayloads.length > 0,
         isCoding: codeGenerationRequest
       });
-      const videoAttachFile = attachments.find(file => attachmentMimeType(file).startsWith('video/'));
+      const videoAttachFile = videoFiles[0] || activeAttachedFiles.find(file => attachmentMimeType(file).startsWith('video/'));
       const hasVideoAttach = Boolean(videoAttachFile) || attachmentPayloads.some(p => p.mimeType?.startsWith('video/'));
       const videoEditRequest = hasVideoAttach && isVideoEditIntent(basePrompt);
       const imageGenRequest = !videoEditRequest && !searchIntent.wantsImages && (isImageGenIntent(basePrompt) || isImageEditIntent(basePrompt, hasImageAttach));
@@ -1574,24 +1585,19 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         return;
       }
 
-      // Handle uploaded video understanding via FFmpeg/FFprobe + contact sheets + Whisper/Gemini 2-pass analysis
+      // Handle uploaded video understanding via browser/FFmpeg frame extraction + contact sheets + Whisper/Gemini 2-pass analysis
       const safeVideoFiles = Array.isArray(videoFiles) ? videoFiles : [];
       const videoAnalysisFile = !videoEditRequest && safeVideoFiles.length > 0 ? safeVideoFiles[0] : null;
       if (videoAnalysisFile) {
         pushThinkingStep('Extracting frames & audio...', 'running');
         try {
-          const videoDataUrl = await getAttachmentDataUrl(videoAnalysisFile, generationController.signal);
           const idToken = currentUser?.getIdToken ? await currentUser.getIdToken().catch(() => '') : '';
           const vRes = await analyzeUploadedVideo(
-            {
-              videoBase64: videoDataUrl,
-              filename: videoAnalysisFile.name,
-              mimeType: attachmentMimeType(videoAnalysisFile),
-              prompt: basePrompt
-            },
+            videoAnalysisFile,
             idToken,
             (stage, pct) => pushThinkingStep(stage, pct === 100 ? 'done' : 'running', `${pct}%`),
-            generationController.signal
+            generationController.signal,
+            { maxAllowedSeconds: isPro ? 60 : 40, prompt: basePrompt }
           );
           const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
           setQueryTime(elapsed);
@@ -1603,27 +1609,63 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
             title: `Contact Sheet ${idx + 1} (${vRes.metadata?.duration}s · ${vRes.sampledFps}fps)`,
             domain: 'zulora.in'
           }));
+          const videoSummaryText = buildVideoContextSummary(videoAnalysisFile.name, vRes);
+          const videoContextRecord = {
+            filename: videoAnalysisFile.name,
+            cacheId: vRes.cacheId,
+            metadata: vRes.metadata,
+            timeline: vRes.timeline || '',
+            transcript: vRes.transcript || null,
+            analysis: vRes.analysis || '',
+            summary: videoSummaryText
+          };
           const aiMsg = {
             id: assistantId,
             role: 'assistant',
-            content: `${vRes.analysis}${transcriptSection}\n\n*Analyzed ${vRes.frameCount} adaptive frames (${vRes.sceneChangeCount} scene changes) across ${vRes.metadata?.duration}s (${vRes.metadata?.width}×${vRes.metadata?.height}).*`,
+            content: `${vRes.analysis}${transcriptSection}\n\n*Analyzed ${vRes.frameCount || 0} adaptive frames (${vRes.sceneChangeCount || 0} scene changes) across ${vRes.metadata?.duration}s (${vRes.metadata?.width}×${vRes.metadata?.height}).*`,
             timestamp: Date.now(),
             model: 'Gemini 3.8 Flash · Video Skill',
             provider: 'Zulora Video Analyst',
             images: sheetImages,
             videoCacheId: vRes.cacheId,
+            videoContext: videoContextRecord,
             queryTime: elapsed,
             thinkingSteps: shouldShowThinkingBox ? [...thinkingSteps] : undefined
           };
           const finalMessages = [...newMessages.filter(m => m.id !== assistantId), aiMsg];
           logMessage(aiMsg);
+          if (currentUser?.uid) {
+            saveUserConversationContext(currentUser.uid, sessionId, {
+              title: sessionTitle || `Video: ${videoAnalysisFile.name}`,
+              lastPrompt: basePrompt,
+              summary: videoSummaryText.slice(0, 500)
+            }).catch(() => {});
+          }
           if (isRequestCurrent()) setMessages(finalMessages);
-          if (currentUser?.uid) firestoreService.saveChatSession(currentUser.uid, sessionId, { id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), pending: false, generationState: 'complete' }).catch(() => {});
-          if (isRequestCurrent()) onUpdateSession?.({ id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), pending: false, generationState: 'complete' });
+          if (currentUser?.uid) firestoreService.saveChatSession(currentUser.uid, sessionId, { id: sessionId, title: sessionTitle, messages: finalMessages, videoContext: videoContextRecord, updatedAt: Date.now(), pending: false, generationState: 'complete' }).catch(() => {});
+          if (isRequestCurrent()) onUpdateSession?.({ id: sessionId, title: sessionTitle, messages: finalMessages, videoContext: videoContextRecord, updatedAt: Date.now(), pending: false, generationState: 'complete' });
           return;
         } catch (vErr) {
+          if (vErr?.name === 'AbortError' || generationController.signal.aborted) throw vErr;
           if (vErr?.upgradeRequired) setIsPricingModalOpen(true);
-          pushThinkingStep('Video skill fallback to direct multimodal', 'done', vErr?.message || '');
+          pushThinkingStep('Video skill fallback', 'done', vErr?.message || '');
+          // If the raw video was too large for /api/chat inline fallback or duration limit exceeded, surface an explicit helpful response instead of falling into a blind text chat fallback
+          if (vErr?.upgradeRequired || vErr?.status === 403 || vErr?.status === 413 || Number(videoAnalysisFile.size || 0) > MAX_INLINE_VIDEO_BYTES) {
+            const errMsg = {
+              id: assistantId,
+              role: 'assistant',
+              content: `⚠️ **Video Analysis Notice**: ${vErr?.message || 'Could not process this video file cleanly.'}\n\nPlease make sure the clip is under ${isPro ? 60 : 40} seconds (MP4/MOV/WEBM) and try again.`,
+              timestamp: Date.now(),
+              model: 'Zulora Video Analyst',
+              provider: 'Zulora Video Analyst',
+              thinkingSteps: shouldShowThinkingBox ? [...thinkingSteps] : undefined
+            };
+            const finalMessages = [...newMessages.filter(m => m.id !== assistantId), errMsg];
+            if (isRequestCurrent()) setMessages(finalMessages);
+            if (currentUser?.uid) firestoreService.saveChatSession(currentUser.uid, sessionId, { id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), pending: false, generationState: 'complete' }).catch(() => {});
+            if (isRequestCurrent()) onUpdateSession?.({ id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), pending: false, generationState: 'complete' });
+            return;
+          }
         }
       }
 

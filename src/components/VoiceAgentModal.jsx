@@ -4,6 +4,8 @@ import { apiRouter } from '../services/apiRouter';
 import { requestVoiceAudio, requestVoiceOptions } from '../services/generationApi';
 import { getPreferredVoiceId, getVoiceByPreference, setPreferredVoiceId, VOICE_OPTIONS } from '../services/voicePreferences';
 import { useAuth } from '../context/AuthContext';
+import { firestoreService } from '../services/firestoreService';
+import { getUserPersonalContext, indexUserFact } from '../lib/ai/memory';
 
 const cleanForSpeech = text => String(text || '')
   .replace(/```[\s\S]*?```/g, ' Code response is ready in the chat.')
@@ -12,7 +14,14 @@ const cleanForSpeech = text => String(text || '')
   .replace(/\s+/g, ' ')
   .trim();
 
-export const VoiceAssistantModal = ({ isOpen, onClose, currentUser, onNewTurn }) => {
+export const VoiceAssistantModal = ({
+  isOpen,
+  onClose,
+  currentUser,
+  onNewTurn,
+  sessionMessages = [],
+  videoContext = null
+}) => {
   const { isPro } = useAuth();
   const [status, setStatus] = useState('idle');
   const [transcript, setTranscript] = useState('');
@@ -36,6 +45,9 @@ export const VoiceAssistantModal = ({ isOpen, onClose, currentUser, onNewTurn })
   const activeRef = useRef(false);
   const statusRef = useRef(status);
   const startListeningRef = useRef(null);
+  const latestUtteranceRef = useRef('');
+  const isSubmittingTurnRef = useRef(false);
+  const memoryCacheRef = useRef({ uid: '', personalMemory: '', aiBrain: null, userVault: null });
   statusRef.current = status;
 
   const availableVoices = useMemo(() => voiceOptions.filter(voice => voice.tier === 'free' || isPro), [isPro, voiceOptions]);
@@ -59,6 +71,17 @@ export const VoiceAssistantModal = ({ isOpen, onClose, currentUser, onNewTurn })
     requestVoiceOptions(currentUser).then(voices => {
       if (active && voices) setVoiceOptions(voices);
     });
+    if (currentUser?.uid && memoryCacheRef.current.uid !== currentUser.uid) {
+      Promise.all([
+        getUserPersonalContext(currentUser.uid).catch(() => ''),
+        firestoreService.getAiBrain(currentUser.uid).catch(() => null),
+        firestoreService.getVault(currentUser.uid).catch(() => null)
+      ]).then(([personalMemory, aiBrain, userVault]) => {
+        if (active) {
+          memoryCacheRef.current = { uid: currentUser.uid, personalMemory, aiBrain, userVault };
+        }
+      }).catch(() => {});
+    }
     return () => { active = false; };
   }, [currentUser?.uid, isOpen]);
 
@@ -171,11 +194,14 @@ export const VoiceAssistantModal = ({ isOpen, onClose, currentUser, onNewTurn })
     setErrorMessage('');
     setTranscript('');
     setInterimTranscript('');
+    latestUtteranceRef.current = '';
+    isSubmittingTurnRef.current = false;
     let finalText = '';
     try {
       const recognition = new SpeechRecognition();
       recognition.continuous = true;
       recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
       recognition.lang = language;
       recognition.onstart = () => activeRef.current && setStatus('listening');
       recognition.onresult = event => {
@@ -186,16 +212,24 @@ export const VoiceAssistantModal = ({ isOpen, onClose, currentUser, onNewTurn })
           else interim += `${result[0].transcript} `;
         }
         const combined = `${finalText} ${interim}`.trim();
+        latestUtteranceRef.current = combined;
         setTranscript(combined);
         setInterimTranscript(interim.trim());
         clearTimeout(silenceTimerRef.current);
-        if (combined.length > 2) {
-          const hasPunctuation = /[.?!…]$/.test(combined.trim());
-          const delayMs = hasPunctuation ? 500 : 750;
+        silenceTimerRef.current = null;
+        if (combined.length > 1) {
+          // Generous turn-taking grace period: avoid cutting users off mid-thought in Hindi/Hinglish/English
+          const trimmed = combined.trim();
+          const hasTerminalPunctuation = /[.?!।…]$/.test(trimmed);
+          const hasInterimSpeech = Boolean(interim.trim());
+          const delayMs = hasTerminalPunctuation && !hasInterimSpeech ? 900 : 1650;
           silenceTimerRef.current = window.setTimeout(() => {
-            if (!activeRef.current || !combined.trim()) return;
+            silenceTimerRef.current = null;
+            const readyText = latestUtteranceRef.current.trim();
+            if (!activeRef.current || !readyText || isSubmittingTurnRef.current) return;
+            isSubmittingTurnRef.current = true;
             try { recognition.stop(); } catch { /* The browser may have ended recognition already. */ }
-            processQueryRef.current?.(combined.trim());
+            processQueryRef.current?.(readyText);
           }, delayMs);
         }
       };
@@ -203,13 +237,29 @@ export const VoiceAssistantModal = ({ isOpen, onClose, currentUser, onNewTurn })
         if (event.error === 'not-allowed') {
           setStatus('error');
           setErrorMessage('Allow microphone access in your browser to talk with Zulora.');
-        } else if (event.error !== 'no-speech' && activeRef.current) {
+        } else if (event.error !== 'no-speech' && event.error !== 'aborted' && activeRef.current) {
           setStatus('idle');
         }
       };
       recognition.onend = () => {
         if (recognitionRef.current === recognition) recognitionRef.current = null;
-        if (activeRef.current && statusRef.current === 'listening' && !silenceTimerRef.current) setStatus('idle');
+        if (!activeRef.current) return;
+        const pendingText = latestUtteranceRef.current.trim();
+        if (pendingText && !isSubmittingTurnRef.current && statusRef.current === 'listening') {
+          clearTimeout(silenceTimerRef.current);
+          silenceTimerRef.current = null;
+          isSubmittingTurnRef.current = true;
+          processQueryRef.current?.(pendingText);
+          return;
+        }
+        if (statusRef.current === 'listening' && !silenceTimerRef.current) {
+          // Keep voice session alive seamlessly without sudden cut-off
+          window.setTimeout(() => {
+            if (activeRef.current && statusRef.current === 'listening') {
+              startListeningRef.current?.();
+            }
+          }, 120);
+        }
       };
       recognitionRef.current = recognition;
       recognition.start();
@@ -300,9 +350,41 @@ export const VoiceAssistantModal = ({ isOpen, onClose, currentUser, onNewTurn })
       }
     };
     try {
-      const context = conversation.slice(-6).map(turn => ({ role: turn.role, content: turn.text }));
+      // Combine active chat thread history (including any analyzed video context), local voice turns, and Vault/Brain memories
+      const chatThreadHistory = (Array.isArray(sessionMessages) ? sessionMessages : [])
+        .filter(m => m && (m.role === 'user' || m.role === 'assistant') && (m.content || m.videoContext?.summary))
+        .slice(-8)
+        .map(m => ({
+          role: m.role,
+          content: `${String(m.content || '')}${m?.videoContext?.summary ? `\n\n${m.videoContext.summary}` : ''}`.trim()
+        }));
+      const sessionVideoTurn = videoContext?.summary && !chatThreadHistory.some(m => m.content.includes(videoContext.summary.slice(0, 50)))
+        ? [{ role: 'assistant', content: videoContext.summary }]
+        : [];
+      const voiceTurns = conversation.slice(-8).map(turn => ({ role: turn.role, content: turn.text }));
+      const context = [...sessionVideoTurn, ...chatThreadHistory, ...voiceTurns].slice(-14);
+
+      if (currentUser?.uid && memoryCacheRef.current.uid !== currentUser.uid) {
+        const [personalMemory, aiBrain, userVault] = await Promise.all([
+          getUserPersonalContext(currentUser.uid).catch(() => ''),
+          firestoreService.getAiBrain(currentUser.uid).catch(() => null),
+          firestoreService.getVault(currentUser.uid).catch(() => null)
+        ]);
+        memoryCacheRef.current = { uid: currentUser.uid, personalMemory, aiBrain, userVault };
+      }
+
+      if (currentUser?.uid && query.length > 16 && /\b(?:my name is|i am|i prefer|remember that|always|my project|my business|i work on|i like)\b/i.test(query)) {
+        indexUserFact(currentUser.uid, query, 'voice_directive').catch(() => {});
+      }
+
+      const mem = memoryCacheRef.current;
       const generateVoiceReply = ({ stream = true } = {}) => apiRouter.generateChat(voicePrompt, context, {
-        model: 'gemini-3.5-flash-lite', simpleQuery: true, currentUser,
+        model: 'gemini-3.5-flash-lite',
+        simpleQuery: false,
+        currentUser,
+        personalMemory: mem.personalMemory,
+        aiBrain: mem.aiBrain,
+        userVault: mem.userVault,
         ...(stream ? {
           onToken: token => {
             if (!activeRef.current || !token) return;
@@ -375,7 +457,7 @@ export const VoiceAssistantModal = ({ isOpen, onClose, currentUser, onNewTurn })
       setAiResponse(fallback);
       await speakText(fallback);
     }
-  }, [conversation, currentUser, onNewTurn, playQueuedVoiceSegment, queueVoiceSegment, speakText]);
+  }, [conversation, currentUser, onNewTurn, playQueuedVoiceSegment, queueVoiceSegment, sessionMessages, speakText, videoContext]);
   processQueryRef.current = processUserQuery;
 
   useEffect(() => {
@@ -413,10 +495,16 @@ export const VoiceAssistantModal = ({ isOpen, onClose, currentUser, onNewTurn })
   const handleMic = () => {
     if (status === 'listening') {
       clearTimeout(silenceTimerRef.current);
-      try { recognitionRef.current?.stop(); } catch { /* Ignore stale recognition instances. */ }
-      const query = transcript.trim();
-      if (query) processUserQuery(query);
-      else setStatus('idle');
+      silenceTimerRef.current = null;
+      const query = (latestUtteranceRef.current || transcript).trim();
+      if (query && !isSubmittingTurnRef.current) {
+        isSubmittingTurnRef.current = true;
+        try { recognitionRef.current?.stop(); } catch { /* Ignore stale recognition instances. */ }
+        processUserQuery(query);
+      } else {
+        try { recognitionRef.current?.stop(); } catch { /* Ignore stale recognition instances. */ }
+        setStatus('idle');
+      }
       return;
     }
     if (status === 'speaking') {

@@ -273,7 +273,10 @@ export async function requestGenerationStream(payload, currentUser, onToken, onR
     if (response.status === 404) return null;
     if (!response.ok && !contentType.includes('text/event-stream')) {
       const data = await response.json().catch(() => ({}));
-      throw new GenerationApiError(data.error || `Generation request failed (HTTP ${response.status}).`, response.status, data);
+      const msg = response.status === 413
+        ? 'Attached media payload exceeded the 4.5 MB request limit. Please use a shorter clip or smaller file.'
+        : (data.error || `Generation request failed (HTTP ${response.status}).`);
+      throw new GenerationApiError(msg, response.status, data);
     }
     if (!contentType.includes('text/event-stream') || !response.body) {
       if (!response.ok) {

@@ -275,26 +275,14 @@ export function resolveModelRoute(
     };
   }
 
-  // Fast / Standard Auto Queries -> Groq LPU or Gemini 3.5 Flash Lite
-  if (taskType === 'simple') {
-    return {
-      provider: 'groq',
-      model: 'llama-3.3-70b-versatile',
-      isAuto: true,
-      strictModel: false,
-      maxTokens: 16_384,
-      taskType: 'simple',
-      timeoutMs: LATENCY_TIMEOUT_MS
-    };
-  }
-
+  // Fast / Standard Auto Queries -> Gemini 3.5 Flash Lite for instant replies
   return {
     provider: 'gemini',
     model: 'gemini-3.5-flash-lite',
     isAuto: true,
     strictModel: false,
     maxTokens: 16_384,
-    taskType: 'general',
+    taskType: taskType === 'simple' ? 'simple' : 'general',
     timeoutMs: LATENCY_TIMEOUT_MS
   };
 }

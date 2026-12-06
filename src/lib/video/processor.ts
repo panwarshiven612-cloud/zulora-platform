@@ -8,12 +8,23 @@ export const VIDEO_TIER_MAX_SECONDS: Record<'free' | 'pro' | 'ultra', number> = 
   ultra: 60
 };
 
+// Keep JSON bodies safely under Vercel's 4.5 MB serverless limit (raw ~2.1 MB -> base64 ~2.8 MB)
+export const MAX_INLINE_VIDEO_BYTES = 2_100_000;
+
 export interface VideoMetadata {
   duration: number;
   fps: number;
   width: number;
   height: number;
   hasAudio: boolean;
+}
+
+export interface VideoClientFrame {
+  timestampSec: number;
+  timestamp: string;
+  mimeType: string;
+  dataUrl: string;
+  base64: string;
 }
 
 export interface VideoAnalysisResponse {
@@ -26,6 +37,7 @@ export interface VideoAnalysisResponse {
   frameCount: number;
   sceneChangeCount: number;
   contactSheets: string[];
+  frames?: Array<{ timestamp?: string; timestampSec?: number; mimeType?: string; dataUrl?: string; base64?: string }>;
   transcript: {
     hasSpeech: boolean;
     transcriptText: string;
@@ -43,12 +55,306 @@ export function resolveAdaptiveFpsClient(durationSeconds: number): number {
   return Math.min(0.2, 60 / d);
 }
 
-export async function analyzeUploadedVideo(
-  payload: { videoBase64: string; filename: string; mimeType: string; prompt: string },
-  authToken?: string,
+function formatMmSsClient(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const mm = String(Math.floor(s / 60)).padStart(2, '0');
+  const ss = String(s % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
+
+function probeAndSampleVideoInBrowser(
+  file: File,
+  maxAllowedSeconds: number,
   onProgress?: (stage: string, percent: number) => void,
   signal?: AbortSignal
+): Promise<{
+  metadata: VideoMetadata;
+  sampledFps: number;
+  frames: VideoClientFrame[];
+  contactSheets: string[];
+}> {
+  return new Promise((resolve, reject) => {
+    if (typeof document === 'undefined' || typeof URL === 'undefined') {
+      reject(new Error('Browser video extractor unavailable.'));
+      return;
+    }
+    const objectUrl = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    video.preload = 'auto';
+    video.muted = true;
+    video.playsInline = true;
+    video.crossOrigin = 'anonymous';
+
+    let settled = false;
+    const cleanup = () => {
+      try {
+        video.removeAttribute('src');
+        video.load();
+      } catch { /* ignore */ }
+      try { URL.revokeObjectURL(objectUrl); } catch { /* ignore */ }
+    };
+    const fail = (err: Error & Record<string, any>) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    if (signal?.aborted) {
+      fail(new DOMException('The operation was aborted.', 'AbortError'));
+      return;
+    }
+    const onAbort = () => fail(new DOMException('The operation was aborted.', 'AbortError'));
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    video.onerror = () => {
+      signal?.removeEventListener('abort', onAbort);
+      fail(new Error('Could not decode the uploaded video file in browser.'));
+    };
+
+    video.onloadedmetadata = async () => {
+      try {
+        onProgress?.('Probing video specs & frame grid...', 8);
+        const rawDuration = Number(video.duration);
+        const duration = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.round(rawDuration * 100) / 100 : 8;
+        if (duration > maxAllowedSeconds) {
+          signal?.removeEventListener('abort', onAbort);
+          const tierName = maxAllowedSeconds >= 60 ? 'PRO' : 'FREE';
+          fail(Object.assign(
+            new Error(`Video duration (${duration.toFixed(1)}s) exceeds your ${tierName} plan limit of ${maxAllowedSeconds}s.`),
+            { upgradeRequired: maxAllowedSeconds < 60, duration, maxAllowedSeconds }
+          ));
+          return;
+        }
+
+        const width = Number(video.videoWidth) || 1280;
+        const height = Number(video.videoHeight) || 720;
+        const hasAudioTracks = Boolean(
+          (video as any).mozHasAudio ||
+          Boolean((video as any).audioTracks?.length) ||
+          Boolean((video as any).webkitAudioDecodedByteCount)
+        );
+        const metadata: VideoMetadata = {
+          duration,
+          fps: 30,
+          width,
+          height,
+          hasAudio: hasAudioTracks || file.type.includes('mp4') || file.type.includes('webm')
+        };
+
+        const sampledFps = resolveAdaptiveFpsClient(duration);
+        // Extract up to 16 crisp frames evenly across duration to keep JSON payload lightweight (<1.4 MB)
+        const targetCount = Math.min(16, Math.max(4, Math.ceil(duration * sampledFps)));
+        const step = duration / targetCount;
+
+        const maxEdge = 640;
+        const scale = Math.min(1, maxEdge / Math.max(width, height));
+        const frameW = Math.max(160, Math.round((width * scale) / 2) * 2);
+        const frameH = Math.max(120, Math.round((height * scale) / 2) * 2);
+
+        const canvas = document.createElement('canvas');
+        canvas.width = frameW;
+        canvas.height = frameH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Canvas 2D context unavailable.');
+
+        const frames: VideoClientFrame[] = [];
+        for (let i = 0; i < targetCount; i += 1) {
+          if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
+          const t = Math.min(Math.max(0.05, i * step + step * 0.25), Math.max(0.05, duration - 0.05));
+          await new Promise<void>(seekDone => {
+            const timeout = window.setTimeout(() => seekDone(), 900);
+            video.onseeked = () => {
+              window.clearTimeout(timeout);
+              seekDone();
+            };
+            try {
+              video.currentTime = t;
+            } catch {
+              window.clearTimeout(timeout);
+              seekDone();
+            }
+          });
+          ctx.drawImage(video, 0, 0, frameW, frameH);
+          const timestamp = formatMmSsClient(t);
+          // Burn legible MM:SS stamp onto frame copy for clear multimodal timeline alignment
+          ctx.fillStyle = 'rgba(0,0,0,0.68)';
+          ctx.fillRect(8, 8, 66, 26);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold 14px system-ui, -apple-system, sans-serif';
+          ctx.fillText(timestamp, 15, 26);
+
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+          const base64 = dataUrl.split(',')[1] || '';
+          frames.push({
+            timestampSec: Math.round(t * 100) / 100,
+            timestamp,
+            mimeType: 'image/jpeg',
+            dataUrl,
+            base64
+          });
+          onProgress?.('Extracting timestamped keyframes...', 8 + Math.round(((i + 1) / targetCount) * 16));
+        }
+
+        // Build 4x4 timestamped contact sheet canvas(es)
+        const cols = 4;
+        const cellW = 280;
+        const cellH = Math.max(158, Math.round((cellW * frameH) / frameW));
+        const contactSheets: string[] = [];
+        for (let offset = 0; offset < frames.length; offset += 16) {
+          const batch = frames.slice(offset, offset + 16);
+          const rows = Math.max(1, Math.ceil(batch.length / cols));
+          const sheetCanvas = document.createElement('canvas');
+          sheetCanvas.width = cols * cellW;
+          sheetCanvas.height = rows * cellH;
+          const sCtx = sheetCanvas.getContext('2d');
+          if (sCtx) {
+            sCtx.fillStyle = '#090d16';
+            sCtx.fillRect(0, 0, sheetCanvas.width, sheetCanvas.height);
+            await Promise.all(batch.map((f, idx) => new Promise<void>(imgDone => {
+              const img = new Image();
+              img.onload = () => {
+                const col = idx % cols;
+                const row = Math.floor(idx / cols);
+                sCtx.drawImage(img, col * cellW, row * cellH, cellW, cellH);
+                imgDone();
+              };
+              img.onerror = () => imgDone();
+              img.src = f.dataUrl;
+            })));
+            contactSheets.push(sheetCanvas.toDataURL('image/jpeg', 0.78));
+          }
+        }
+
+        signal?.removeEventListener('abort', onAbort);
+        settled = true;
+        cleanup();
+        resolve({ metadata, sampledFps, frames, contactSheets });
+      } catch (err: any) {
+        signal?.removeEventListener('abort', onAbort);
+        fail(err instanceof Error ? err : new Error(String(err || 'Video frame extraction failed.')));
+      }
+    };
+
+    video.src = objectUrl;
+  });
+}
+
+async function tryUploadVideoToCloudForAnalysis(file: File, signal?: AbortSignal): Promise<string> {
+  if (!file || file.size > 48 * 1024 * 1024) return '';
+  const cloudName = String((import.meta as any)?.env?.VITE_CLOUDINARY_CLOUD_NAME || 't3dkhv0z').trim();
+  const uploadPreset = String((import.meta as any)?.env?.VITE_CLOUDINARY_UPLOAD_PRESET || 'zulora_unsigned').trim();
+  if (!cloudName || !uploadPreset) return '';
+
+  const timeoutController = new AbortController();
+  const timer = typeof window !== 'undefined' ? window.setTimeout(() => timeoutController.abort(), 16_000) : null;
+  const onParentAbort = () => timeoutController.abort();
+  signal?.addEventListener('abort', onParentAbort, { once: true });
+
+  try {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('upload_preset', uploadPreset);
+    const res = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/video/upload`, {
+      method: 'POST',
+      body: formData,
+      signal: timeoutController.signal
+    });
+    if (!res.ok) return '';
+    const data = await res.json().catch(() => ({}));
+    return String(data?.secure_url || data?.url || '');
+  } catch {
+    return '';
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
+    signal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
+function readFileAsDataUrlSafe(file: File, signal?: AbortSignal): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    const onAbort = () => {
+      try { reader.abort(); } catch { /* ignore */ }
+      reject(new DOMException('The operation was aborted.', 'AbortError'));
+    };
+    if (signal?.aborted) return onAbort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    reader.onload = () => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(String(reader.result || ''));
+    };
+    reader.onerror = () => {
+      signal?.removeEventListener('abort', onAbort);
+      reject(new Error('Could not read video file.'));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export function buildVideoContextSummary(filename: string, vRes: Partial<VideoAnalysisResponse>): string {
+  const duration = vRes?.metadata?.duration ? `${vRes.metadata.duration}s` : 'unknown duration';
+  const resolution = vRes?.metadata?.width && vRes?.metadata?.height
+    ? `${vRes.metadata.width}x${vRes.metadata.height}`
+    : 'standard resolution';
+  const transcriptText = vRes?.transcript?.transcriptText || 'No speech detected.';
+  const parts = [
+    `[UPLOADED VIDEO CONTEXT — "${filename || 'uploaded-video.mp4'}"]`,
+    `Specs: ${duration}, ${resolution}, ${vRes?.frameCount || 0} sampled frames (${vRes?.sampledFps || 1}fps).`,
+    vRes?.timeline ? `Timeline:\n${String(vRes.timeline).slice(0, 1800)}` : '',
+    `Audio Transcript:\n${String(transcriptText).slice(0, 1000)}`,
+    vRes?.analysis ? `Visual Analysis:\n${String(vRes.analysis).slice(0, 2200)}` : ''
+  ].filter(Boolean);
+  return parts.join('\n\n');
+}
+
+export async function analyzeUploadedVideo(
+  input: File | { videoBase64?: string; videoUrl?: string; filename: string; mimeType: string; prompt: string; clientFrames?: VideoClientFrame[]; contactSheets?: string[]; metadata?: VideoMetadata; sampledFps?: number },
+  authToken?: string,
+  onProgress?: (stage: string, percent: number) => void,
+  signal?: AbortSignal,
+  options: { maxAllowedSeconds?: number } = {}
 ): Promise<VideoAnalysisResponse> {
+  let requestPayload: Record<string, any>;
+
+  if (typeof File !== 'undefined' && input instanceof File) {
+    const maxSeconds = Number(options.maxAllowedSeconds) || VIDEO_TIER_MAX_SECONDS.free;
+    const extracted = await probeAndSampleVideoInBrowser(input, maxSeconds, onProgress, signal);
+
+    let videoBase64 = '';
+    let videoUrl = '';
+    if (input.size <= MAX_INLINE_VIDEO_BYTES) {
+      videoBase64 = await readFileAsDataUrlSafe(input, signal);
+    } else {
+      onProgress?.('Uploading video securely for audio/scene scan...', 28);
+      videoUrl = await tryUploadVideoToCloudForAnalysis(input, signal);
+    }
+
+    // Keep JSON body comfortably below Vercel's 4.5 MB cap (~1.8 MB max across frames & sheets)
+    const compactFrames = extracted.frames.slice(0, 12).map(f => ({
+      timestampSec: f.timestampSec,
+      timestamp: f.timestamp,
+      mimeType: f.mimeType,
+      base64: f.base64
+    }));
+    const compactSheets = extracted.contactSheets.slice(0, 2);
+
+    requestPayload = {
+      filename: input.name || 'upload.mp4',
+      mimeType: input.type || 'video/mp4',
+      prompt: (options as any)?.prompt || 'Analyze everything happening in this video chronologically with timestamps.',
+      metadata: extracted.metadata,
+      sampledFps: extracted.sampledFps,
+      contactSheets: compactSheets,
+      clientFrames: compactFrames,
+      ...(videoBase64 ? { videoBase64 } : {}),
+      ...(videoUrl ? { videoUrl } : {}),
+      stream: Boolean(onProgress)
+    };
+  } else {
+    requestPayload = { ...(input as Record<string, any>), stream: Boolean(onProgress) };
+  }
+
   const res = await fetch('/api/video/analyze', {
     method: 'POST',
     signal,
@@ -56,8 +362,15 @@ export async function analyzeUploadedVideo(
       'Content-Type': 'application/json',
       ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
     },
-    body: JSON.stringify({ ...payload, stream: Boolean(onProgress) })
+    body: JSON.stringify(requestPayload)
   });
+
+  if (res.status === 413) {
+    throw Object.assign(
+      new Error('Video payload was too large for direct upload. Please retry or trim to a shorter clip.'),
+      { status: 413 }
+    );
+  }
 
   const ctype = res.headers.get('content-type') || '';
   if (!ctype.includes('text/event-stream') || !res.body) {

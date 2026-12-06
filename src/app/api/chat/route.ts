@@ -121,13 +121,21 @@ async function streamFromGemini(
   }));
 
   const systemMessage = systemInstruction || messages.find(m => m.role === 'system')?.content || MASTER_SYSTEM_PROMPT;
-  const normalizedTargetModel = (model === 'gemini-3.5-flash-lite' || model.includes('lite'))
-    ? 'gemini-3.5-flash-lite'
-    : 'gemini-3.8-flash';
+  const normalizedRawModel = String(model || 'gemini-3.8-flash').trim().toLowerCase();
+  const normalizedTargetModel =
+    normalizedRawModel === 'gemini-3.5-flash-lite' || normalizedRawModel.includes('3.5')
+      ? 'gemini-3.5-flash-lite'
+      : normalizedRawModel === 'gemini-3.6-flash' || normalizedRawModel.includes('3.6')
+        ? 'gemini-3.6-flash'
+        : normalizedRawModel === 'gemini-3.1-flash-lite' || normalizedRawModel.includes('3.1')
+          ? 'gemini-3.1-flash-lite'
+          : 'gemini-3.8-flash';
   const candidateModels = options.strictModel
     ? (normalizedTargetModel === 'gemini-3.8-flash'
         ? ['gemini-3.8-flash', 'gemini-3.6-flash']
-        : [normalizedTargetModel])
+        : normalizedTargetModel === 'gemini-3.6-flash'
+          ? ['gemini-3.6-flash', 'gemini-3.8-flash']
+          : [normalizedTargetModel])
     : normalizedTargetModel === 'gemini-3.5-flash-lite'
       ? ['gemini-3.5-flash-lite', 'gemini-3.8-flash']
       : ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
@@ -135,7 +143,8 @@ async function streamFromGemini(
   const timeoutMs = options.timeoutMs || (normalizedTargetModel === 'gemini-3.8-flash' || inlineParts.length > 0 ? HIGH_EFFORT_TIMEOUT_MS : LATENCY_TIMEOUT_MS);
 
   for (const targetModel of candidateModels) {
-    for (const key of rotatedKeys) {
+    for (let keyIdx = 0; keyIdx < rotatedKeys.length; keyIdx += 1) {
+      const key = rotatedKeys[keyIdx];
       if (stats.signal?.aborted) return false;
       if (!key) continue;
       const startedAt = Date.now();
@@ -158,11 +167,13 @@ async function streamFromGemini(
           signal: fetchSignal.signal
         });
 
-        if (res.status === 429 || res.status === 404 || res.status === 401 || res.status >= 500 || !res.ok || !res.body) {
+        if (res.status === 429 || res.status === 404 || res.status === 401 || res.status === 403 || res.status >= 500 || !res.ok || !res.body) {
           fetchSignal.cleanup();
           markKeyFailure(key);
           continue;
         }
+
+        (options as any).onResolved?.({ model: targetModel, keyIndex: keyIdx + 1 });
 
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
@@ -257,7 +268,12 @@ async function streamFromOpenAiCompatible(
       signal: fetchSignal.signal
     });
 
-    if (res.status === 429 || res.status === 404 || res.status === 401 || res.status >= 500 || !res.ok || !res.body) {
+    if (res.status === 402 || res.status === 404 || res.status === 400) {
+      // Model/credit mismatch for this model ID; do not blacklist a healthy key across all models
+      fetchSignal.cleanup();
+      return false;
+    }
+    if (res.status === 429 || res.status === 401 || res.status === 403 || res.status >= 500 || !res.ok || !res.body) {
       fetchSignal.cleanup();
       markKeyFailure(key);
       return false;
@@ -531,34 +547,48 @@ export async function POST(req: Request) {
           strictModel,
           attachments: bodyAttachments,
           timeoutMs,
-          enableWebSearch: wantsWebSearch && !searchSources.length && !hasAttachments && taskType !== 'coding'
-        });
+          enableWebSearch: wantsWebSearch && !searchSources.length && !hasAttachments && taskType !== 'coding',
+          onResolved: ({ model: resolvedModel, keyIndex }) => {
+            activeModel = resolvedModel;
+            activeProvider = `Google Gemini (Key #${keyIndex})`;
+            emit('provider', { provider: activeProvider, model: activeModel });
+          }
+        } as any);
       } else if (provider === 'groq') {
-        for (const groqKey of getRotatedKeys('groq', GROQ_KEYS)) {
+        const rotatedGroqKeys = getRotatedKeys('groq', GROQ_KEYS, new Set(), true);
+        for (let kIdx = 0; kIdx < rotatedGroqKeys.length; kIdx += 1) {
+          const groqKey = rotatedGroqKeys[kIdx];
           if (streamed) break;
           for (const gModel of ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.1-8b-instant']) {
             if (streamed) break;
             activeModel = gModel;
+            activeProvider = `Groq LPU (Key #${kIdx + 1})`;
             streamed = await streamFromOpenAiCompatible('https://api.groq.com/openai/v1/chat/completions', groqKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget);
+            if (streamed) emit('provider', { provider: activeProvider, model: activeModel });
           }
         }
       } else if (provider === 'openrouter') {
         const orHeaders = { 'HTTP-Referer': 'https://zulora.in', 'X-Title': 'Zulora AI' };
         const orModels = [
+          'openrouter/auto',
+          'meta-llama/llama-3.3-70b-instruct:free',
+          'google/gemini-2.0-flash-exp:free',
+          'mistralai/mistral-small-3.1-24b-instruct:free',
+          'deepseek/deepseek-chat-v3-0324:free',
           'meta-llama/llama-3.3-70b-instruct',
           'qwen/qwen-2.5-72b-instruct',
-          'google/gemini-2.0-flash-001',
-          'mistralai/mistral-nemo',
-          'meta-llama/llama-3.3-70b-instruct:free',
-          'meta-llama/llama-4-maverick:free',
-          'google/gemini-2.0-flash-exp:free'
+          'google/gemini-2.0-flash-001'
         ];
+        const rotatedOrKeys = getRotatedKeys('openrouter', OPENROUTER_KEYS, new Set(), true);
         for (const orModel of orModels) {
           if (streamed) break;
-          for (const orKey of getRotatedKeys('openrouter', OPENROUTER_KEYS, new Set(), true)) {
+          for (let kIdx = 0; kIdx < rotatedOrKeys.length; kIdx += 1) {
+            const orKey = rotatedOrKeys[kIdx];
             if (streamed) break;
             activeModel = orModel;
+            activeProvider = `OpenRouter (Key #${kIdx + 1})`;
             streamed = await streamFromOpenAiCompatible('https://openrouter.ai/api/v1/chat/completions', orKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget, orHeaders);
+            if (streamed) emit('provider', { provider: activeProvider, model: activeModel });
           }
         }
       }
@@ -598,19 +628,12 @@ export async function POST(req: Request) {
         } else {
           // Auto Mode Waterfall
           if (taskType === 'simple') {
-            activeProvider = 'groq';
+            activeProvider = 'Groq LPU';
             activeModel = 'llama-3.3-70b-versatile';
             emit('provider', { provider: 'Groq LPU', model: activeModel });
             for (const groqKey of getRotatedKeys('groq', GROQ_KEYS)) {
               if (streamed) break;
               streamed = await streamFromOpenAiCompatible('https://api.groq.com/openai/v1/chat/completions', groqKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, 16384);
-            }
-
-            if (!streamed) {
-              activeProvider = 'gemini';
-              activeModel = 'gemini-3.5-flash-lite';
-              emit('provider', { provider: 'Gemini 3.5 Flash Lite', model: activeModel });
-              streamed = await streamFromGemini(messages, activeModel, controller, encoder, stats, effectiveSystemPrompt, 16384);
             }
           }
 
@@ -634,13 +657,16 @@ export async function POST(req: Request) {
           if (!streamed) {
             activeProvider = 'openrouter';
             const orHeaders = { 'HTTP-Referer': 'https://zulora.in', 'X-Title': 'Zulora AI' };
-            for (const orModel of ['meta-llama/llama-3.3-70b-instruct', 'qwen/qwen-2.5-72b-instruct', 'meta-llama/llama-3.3-70b-instruct:free', 'meta-llama/llama-4-maverick:free']) {
+            for (const orModel of ['openrouter/auto', 'meta-llama/llama-3.3-70b-instruct:free', 'google/gemini-2.0-flash-exp:free', 'mistralai/mistral-small-3.1-24b-instruct:free', 'meta-llama/llama-3.3-70b-instruct', 'qwen/qwen-2.5-72b-instruct']) {
               if (streamed) break;
-              for (const orKey of getRotatedKeys('openrouter', OPENROUTER_KEYS, new Set(), true)) {
+              const rotatedOrKeys = getRotatedKeys('openrouter', OPENROUTER_KEYS, new Set(), true);
+              for (let kIdx = 0; kIdx < rotatedOrKeys.length; kIdx += 1) {
+                const orKey = rotatedOrKeys[kIdx];
                 if (streamed) break;
                 activeModel = orModel;
-                emit('provider', { provider: 'OpenRouter', model: activeModel });
+                activeProvider = `OpenRouter (Key #${kIdx + 1})`;
                 streamed = await streamFromOpenAiCompatible('https://openrouter.ai/api/v1/chat/completions', orKey, activeModel, messages, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget, orHeaders);
+                if (streamed) emit('provider', { provider: activeProvider, model: activeModel });
               }
             }
           }
