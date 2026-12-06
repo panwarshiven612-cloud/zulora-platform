@@ -1,4 +1,5 @@
 import aiHandler from '../server/handlers/ai.js';
+import apiKeysHandler from '../server/handlers/api-keys.js';
 import connectorModelHandler from '../server/handlers/connector-model.js';
 import googleConnectorHandler from '../server/handlers/google-connector.js';
 import googleOAuthHandler from '../server/handlers/google-oauth.js';
@@ -12,6 +13,7 @@ import videoHandler from '../server/handlers/video.js';
 import videoAnalyzeHandler from '../server/handlers/video-analyze.js';
 import videoEditHandler from '../server/handlers/video-edit.js';
 import videoRenderHandler from '../server/handlers/video-render.js';
+import v1ChatCompletionsHandler from '../server/handlers/v1-chat-completions.js';
 import voiceHandler from '../server/handlers/voice.js';
 import voiceTokenHandler from '../server/handlers/voice-token.js';
 import voicesHandler from '../server/handlers/voices.js';
@@ -24,6 +26,7 @@ export const config = {
 
 const ROUTES = Object.freeze({
   ai: aiHandler,
+  'api-keys': apiKeysHandler,
   chat: aiHandler,
   search: searchHandler,
   'connector-model': connectorModelHandler,
@@ -56,6 +59,7 @@ const ROUTES = Object.freeze({
   'video-render/status': videoRenderHandler,
   'video-render/download': videoRenderHandler,
   'video-render/preview': videoRenderHandler,
+  'v1/chat/completions': v1ChatCompletionsHandler,
   voice: voiceHandler,
   'voice-token': voiceTokenHandler,
   voices: voicesHandler

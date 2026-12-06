@@ -1117,14 +1117,11 @@ function chooseChatOrder(preference) {
 
 async function generateChat(body, streamOptions = {}) {
   const requestedPreference = normalizeModelPreference(body.modelId || body.modelPreference || body.model);
-  const effortLevel = String(body.effortLevel || 'medium').toLowerCase();
-  const simpleQuery = body.simpleQuery === true;
-  const flagship = requestedPreference === 'gemini-4-hydrogen' || requestedPreference === 'gemini-3.8-flash' || requestedPreference === 'think';
+  const rawEffortLevel = String(body.effortLevel || 'medium').toLowerCase();
   const latestUserPrompt = [...(Array.isArray(body.messages) ? body.messages : [])].reverse().find(message => message?.role === 'user')?.content || '';
   const websiteBuild = isWebsiteGenerationPrompt(latestUserPrompt);
   const coding = isCodeGenerationRequest({ messages: [{ role: 'user', content: latestUserPrompt }] });
   const researchMode = isResearchQuery(latestUserPrompt, requestedPreference);
-  const effortTokenBudget = resolveEffortTokenBudget(effortLevel, coding || websiteBuild, researchMode);
   const rawAttachments = Array.isArray(body?.attachments) ? body.attachments : [];
   const videoFiles = Array.isArray(body?.videoFiles)
     ? body.videoFiles
@@ -1140,6 +1137,35 @@ async function generateChat(body, streamOptions = {}) {
     isCoding: coding || websiteBuild
   });
   const wantsWebSearch = searchIntent.shouldSearch;
+
+  // Instant fast-path for casual greetings in Auto mode even when High Effort was left selected
+  const isSimpleAutoPrompt =
+    requestedPreference === 'auto' &&
+    !vision &&
+    !coding &&
+    !websiteBuild &&
+    !researchMode &&
+    !wantsWebSearch &&
+    latestUserPrompt.trim().length > 0 &&
+    latestUserPrompt.trim().length < 220 &&
+    (latestUserPrompt.match(/[.!?]+(?=\s|$)/g) || []).length <= 2;
+
+  const simpleQuery = body.simpleQuery === true || isSimpleAutoPrompt;
+  const effortLevel = isSimpleAutoPrompt ? 'low' : rawEffortLevel;
+  const flagship = requestedPreference === 'gemini-4-hydrogen' || requestedPreference === 'gemini-3.8-flash' || requestedPreference === 'think';
+  const effortTokenBudget = resolveEffortTokenBudget(effortLevel, coding || websiteBuild, researchMode);
+
+  if (requestedPreference === 'auto' && !vision && !wantsWebSearch) {
+    const instantText = instantSmallTalkReply(body);
+    if (instantText) {
+      streamOptions.onProvider?.('Zulora 3.5 Flash Lite', 'gemini-3.5-flash-lite');
+      if (streamOptions.stream && streamOptions.onToken) {
+        streamOptions.onToken(instantText);
+        if (streamOptions.streamState) streamOptions.streamState.sent = true;
+      }
+      return { text: instantText, provider: 'Zulora 3.5 Flash Lite', model: 'gemini-3.5-flash-lite' };
+    }
+  }
 
   let searchResults = Array.isArray(body.searchResults) ? body.searchResults : [];
   let searchImages = Array.isArray(body.searchImages) ? body.searchImages : [];
@@ -1830,7 +1856,7 @@ function instantSmallTalkReply(body) {
     .reverse()
     .find(message => message?.role === 'user')?.content;
   const normalized = String(prompt || '').trim().toLowerCase().replace(/[.!?]+$/g, '').replace(/\s+/g, ' ');
-  if (/^(?:hi|h[iî]|hello|hey|hlww|yo|j+i+|good morning|good afternoon|good evening)$/.test(normalized)) {
+  if (/^(?:h+i+|hello+|he+y+|hlw+|yo+|namaste|hlo+|good morning|good afternoon|good evening)$/.test(normalized)) {
     return 'Hi! How can I help you today?';
   }
   if (/^(?:who are you|what are you|introduce yourself)$/.test(normalized)) {

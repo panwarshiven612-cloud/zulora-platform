@@ -681,8 +681,19 @@ export const apiRouter = {
     const directGeminiModel = String(requestedTier).startsWith('gemini-');
     const flagship = requestedTier === 'gemini-4-hydrogen' || requestedTier === 'think' || requestedTier === 'gemini-2.5-pro' || requestedTier === 'gemini-3.8-flash';
     const isMotionOrResearch = /\b(?:video|animation|motion|motion\s*graphics?|render|timeline|storyboard|gsap|canvas|keyframe|1080x1920|9:16|mp4|ffmpeg|ui\/ux\s*animation|lottie|threejs|three\.?js|webgl|shader|kinetic|3d\s*game|game|physics|simulation|research|deep\s*dive|in-depth|cite|citation|paper|sources|benchmark|analysis|audit|compare|investigate|thorough|diagram|html5|svg)\b/i.test(prompt);
-    const effortNorm = String(options.effortLevel || options.effort || 'medium').toLowerCase();
-    const isComplex = coding || websiteBuild || isMotionOrResearch || vision || effortNorm === 'high' || effortNorm === 'extra' || effortNorm === 'max';
+    const effortNormRaw = String(options.effortLevel || options.effort || 'medium').toLowerCase();
+    const isAutoSimpleFast =
+      requestedTier === 'auto' &&
+      !vision &&
+      !coding &&
+      !websiteBuild &&
+      !isMotionOrResearch &&
+      !options.webSearch &&
+      prompt.trim().length > 0 &&
+      prompt.trim().length < 220 &&
+      (prompt.match(/[.!?]+(?=\s|$)/g) || []).length <= 2;
+    const effortNorm = isAutoSimpleFast ? 'low' : effortNormRaw;
+    const isComplex = coding || websiteBuild || isMotionOrResearch || vision || (!isAutoSimpleFast && (effortNorm === 'high' || effortNorm === 'extra' || effortNorm === 'max'));
     const strictModel = requestedTier !== 'auto';
     const autoTier = isComplex ? 'gemini-3.8-flash' : 'gemini-3.5-flash-lite';
     const tier = vision

@@ -8,6 +8,7 @@ import VideoGenerator from '../components/VideoGenerator';
 import AiBrain from '../components/AiBrain';
 import UserVault from '../components/UserVault';
 import Library from '../components/Library';
+import DeveloperApiPortal from '../components/DeveloperApiPortal';
 import UsageLimitsModal from '../components/UsageLimitsModal';
 import PricingModal from '../components/PricingModal';
 import AccountSettings from './AccountSettings';
@@ -86,7 +87,7 @@ export const Dashboard = ({
   } = useAuth();
 
   const [activeTab, setActiveTab] = useState(() =>
-    ['chat', 'image', 'video', 'brain', 'vault', 'studio', 'library'].includes(initialTab) ? initialTab : 'chat'
+    ['chat', 'image', 'video', 'brain', 'vault', 'studio', 'library', 'api-keys'].includes(initialTab) ? initialTab : 'chat'
   );
   const [activeSession, setActiveSession] = useState(null);
   const [pendingLibraryAsset, setPendingLibraryAsset] = useState(null);
@@ -275,6 +276,7 @@ export const Dashboard = ({
       vault: '/vault',
       studio: '/studio',
       library: '/library',
+      'api-keys': '/api-keys',
       admin: '/admin'
     };
     if (onNavigate) onNavigate(routeByTab[tab] || '/dashboard');
@@ -339,6 +341,7 @@ export const Dashboard = ({
             {activeTab === 'brain' && <AiBrain />}
             {activeTab === 'vault' && <UserVault />}
             {activeTab === 'library' && <Library onInsertIntoChat={asset => { setPendingLibraryAsset(asset); handleSelectTab('chat'); }} />}
+            {activeTab === 'api-keys' && <DeveloperApiPortal />}
 
             {activeTab === 'studio' && (
               <Suspense fallback={<div className="min-h-full grid place-items-center bg-[#070914] text-slate-300">Loading AI Studio...</div>}>

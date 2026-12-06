@@ -200,7 +200,10 @@ export function resolveModelRoute(
 ): RouteResolution {
   const raw = String(preference || 'auto').trim().toLowerCase();
   const effort = String(effortLevel || 'medium').toLowerCase();
-  const highEffort = effort === 'high' || effort === 'extra' || effort === 'max';
+  const taskType = classifyTaskType(prompt, hasAttachments);
+  const isSimpleAutoPrompt = !hasAttachments && taskType === 'simple';
+  // Never engage extended high-effort thinking for simple greetings or short casual prompts in Auto mode
+  const highEffort = !isSimpleAutoPrompt && (effort === 'high' || effort === 'extra' || effort === 'max');
 
   // 1. Strict Explicit User Selection Overrides
   if (raw.includes('hydrogen') || raw === 'gemini-4-hydrogen' || raw === 'zulora-4-hydrogen' || raw === '4 hydrogen') {
@@ -272,9 +275,7 @@ export function resolveModelRoute(
   }
 
   // 2. Smart Auto Waterfall
-  const taskType = classifyTaskType(prompt, hasAttachments);
-
-  // Vision, Coding, 3D/Games, Motion/Video, Research, or High Effort -> Gemini 3.8 Flash (65k tokens)
+  // Vision, Coding, 3D/Games, Motion/Video, Research, or High Effort (non-simple) -> Zulora 3.8 Flash (65k tokens)
   if (taskType === 'vision' || taskType === 'coding' || taskType === 'video' || taskType === 'research' || highEffort) {
     return {
       provider: 'gemini',
@@ -287,15 +288,15 @@ export function resolveModelRoute(
     };
   }
 
-  // Fast / Standard Auto Queries -> Gemini 3.5 Flash Lite for instant replies
+  // Fast / Standard Auto Queries (even if UI Effort slider was on High) -> Zulora 3.5 Flash Lite for instant sub-second replies
   return {
     provider: 'gemini',
     model: 'gemini-3.5-flash-lite',
     isAuto: true,
     strictModel: false,
-    maxTokens: 16_384,
-    taskType: taskType === 'simple' ? 'simple' : 'general',
-    timeoutMs: LATENCY_TIMEOUT_MS
+    maxTokens: isSimpleAutoPrompt ? 4_096 : 16_384,
+    taskType: isSimpleAutoPrompt ? 'simple' : 'general',
+    timeoutMs: 6_500
   };
 }
 

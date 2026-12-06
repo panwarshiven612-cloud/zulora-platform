@@ -1335,7 +1335,8 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
     let firstTokenAt = 0;
     let lastStreamSnapshotAt = 0;
     let streamSnapshotTimer = null;
-    const shouldShowThinkingBox = !simpleQuery;
+    const shouldShowThinkingBox = !(simpleQuery && modelPreference === 'auto') && !simpleQuery;
+    const effectiveEffortLevel = simpleQuery && modelPreference === 'auto' ? 'low' : effortLevel;
     const defaultModelLabel = getZuloraEngineLabel(modelPreference);
     const startTime = Date.now();
     const getLiveStreamMetrics = () => {
@@ -1813,7 +1814,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           isPro: Boolean(isPro),
           webSearch: enableWebSearch,
           simpleQuery,
-          effortLevel,
+          effortLevel: effectiveEffortLevel,
           signal: generationController.signal,
           userId: currentUser?.uid,
           currentUser,

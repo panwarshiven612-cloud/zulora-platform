@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Plus, 
   MessageSquare, 
@@ -19,6 +19,7 @@ import {
   Brain,
   Database,
   FolderOpen,
+  KeyRound,
   Shield,
   Gift,
   BarChart2
@@ -323,13 +324,13 @@ export const Sidebar = ({
         </div>
         <button
           onClick={() => {
-            setActiveTab('library');
+            setActiveTab('api-keys');
             if (onCloseMobile) onCloseMobile();
           }}
           className="mt-2 flex w-full items-center gap-2 rounded-xl border border-sky-200/70 bg-white/80 p-2.5 text-left text-xs font-semibold text-slate-700 transition-colors hover:border-sky-300 hover:bg-sky-50 dark:border-sky-900/60 dark:bg-slate-950/30 dark:text-slate-300 dark:hover:bg-sky-950/40"
         >
-          <FolderOpen className="h-4 w-4 text-sky-500" />
-          <span>Library</span>
+          <KeyRound className="h-4 w-4 text-sky-500" />
+          <span>Generate Your API Keys</span>
         </button>
         <button
           onClick={() => {
@@ -557,11 +558,11 @@ export const Sidebar = ({
               <Film className="w-5 h-5" />
             </button>
             <button
-              onClick={() => setActiveTab('library')}
+              onClick={() => setActiveTab('api-keys')}
               className="p-2.5 rounded-xl text-slate-600 dark:text-slate-400 hover:text-sky-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-              title="Library"
+              title="Generate Your API Keys"
             >
-              <FolderOpen className="w-5 h-5" />
+              <KeyRound className="w-5 h-5" />
             </button>
             <button
               onClick={() => setActiveTab('vault')}

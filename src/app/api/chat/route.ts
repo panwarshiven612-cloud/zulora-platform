@@ -429,11 +429,28 @@ export async function POST(req: Request) {
     ? (body as any).videoFiles
     : bodyAttachments.filter((att: any) => String(att?.mimeType || att?.type || '').toLowerCase().startsWith('video/'));
   const hasAttachments = Boolean(body.driveContext) || bodyAttachments.length > 0 || videoFiles.length > 0;
-  const effortLevel = String(body.effortLevel || 'medium').toLowerCase();
-  const resolved = resolveModelRoute(requestedModel, lastUserPrompt, hasAttachments, effortLevel);
+  const requestedEffortLevel = String(body.effortLevel || 'medium').toLowerCase();
+  const resolved = resolveModelRoute(requestedModel, lastUserPrompt, hasAttachments, requestedEffortLevel);
   const { provider: initialProvider, model: initialModel, isAuto, strictModel, maxTokens, taskType, timeoutMs } = resolved;
+  const isSimpleAuto = isAuto && taskType === 'simple' && !hasAttachments;
+  const effortLevel = isSimpleAuto ? 'low' : requestedEffortLevel;
   let provider = initialProvider;
   let model = initialModel;
+
+  const getInstantSmallTalkReply = (text: string): string | null => {
+    const clean = String(text || '').trim().toLowerCase().replace(/[!?.~,]+$/g, '').trim();
+    if (!clean || clean.length > 48) return null;
+    if (/^(h+i+|h+e+l+o+|h+e+y+|y+o+|s+u+p+|h+y+|namaste+|hola+|good\s+(morning|afternoon|evening))$/i.test(clean)) {
+      return 'Hi! How can I help you today?';
+    }
+    if (/^(how\s+are\s+you(\s+doing)?|how'?s\s+it\s+going|what'?s\s+up|kya\s+haal(\s+hai)?)$/i.test(clean)) {
+      return "I'm doing great and ready to help! What would you like to work on?";
+    }
+    if (/^(who\s+are\s+you|what\s+is\s+your\s+name|introduce\s+yourself)$/i.test(clean)) {
+      return "I'm Zulora AI. Ask me anything or start building right away!";
+    }
+    return null;
+  };
 
   // Enforce strict daily quota for Zulora 4 Hydrogen (5/day Free, 20/day Pro)
   if (isHydrogenModel(model)) {
@@ -507,7 +524,54 @@ export async function POST(req: Request) {
     effectiveSystemPrompt = formatResearchPrompt(effectiveSystemPrompt, injectedConnectorText);
   }
   const researchBudget = isResearch ? getResearchTokenBudget(effortLevel) : 0;
-  const finalTokenBudget = Math.max(maxTokens, effortBudget, researchBudget, CODE_GENERATION_MAX_TOKENS);
+  const finalTokenBudget = isSimpleAuto
+    ? Math.min(maxTokens || 2048, 4096)
+    : Math.max(maxTokens, effortBudget, researchBudget, CODE_GENERATION_MAX_TOKENS);
+
+  const instantSmallTalk = isSimpleAuto && messages.length <= 2 ? getInstantSmallTalkReply(lastUserPrompt) : null;
+  if (instantSmallTalk) {
+    const fastModel = 'gemini-3.5-flash-lite';
+    const fastProvider = 'Zulora 3.5 Flash Lite';
+    if (!wantsStream) {
+      return new Response(JSON.stringify({
+        text: instantSmallTalk,
+        model: fastModel,
+        provider: fastProvider,
+        fastPath: true
+      }), {
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    const encoder = new TextEncoder();
+    const fastStream = new ReadableStream({
+      start(controller) {
+        const emitFast = (event: string, value: unknown) => {
+          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`));
+        };
+        emitFast('ping', { ok: true, timestamp: Date.now() });
+        emitFast('provider', { provider: fastProvider, model: fastModel, taskType: 'simple' });
+        emitFast('chunk', { text: instantSmallTalk });
+        emitFast('done', {
+          done: true,
+          text: instantSmallTalk,
+          model: fastModel,
+          provider: fastProvider,
+          tokenCount: Math.max(1, Math.ceil(instantSmallTalk.length / 4)),
+          estimated: true,
+          fastPath: true
+        });
+        controller.close();
+      }
+    });
+    return new Response(fastStream, {
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform, no-store, must-revalidate',
+        'X-AI-Model': fastModel,
+        'X-AI-Provider': fastProvider
+      }
+    });
+  }
 
   // Non-streaming fallback
   if (!wantsStream) {
@@ -570,7 +634,9 @@ export async function POST(req: Request) {
       } catch {}
       emit('ping', { ok: true, timestamp: Date.now() });
       emit('provider', { provider, model, taskType });
-      emit('thinking', { status: 'thinking' });
+      if (!isSimpleAuto) {
+        emit('thinking', { status: 'thinking' });
+      }
 
       // Active heartbeat every 15s to keep stream alive
       heartbeatTimer = setInterval(() => {

@@ -26,7 +26,7 @@ import {
   Download, FileText, Loader2, Lock, LogOut, RefreshCw, Send,
   Settings2, Shield, ShieldOff, Sparkles, Trash2, User, Users,
   XCircle, DollarSign, Package, TrendingUp, MessageSquare, Search,
-  Eye, Zap, Activity, Clock, Crown, ArrowUpRight, Cpu
+  Eye, Zap, Activity, Clock, Crown, ArrowUpRight, Cpu, KeyRound, Globe
 } from 'lucide-react';
 import { 
   collection, getDocs, doc, updateDoc, addDoc, query, orderBy, limit, 
@@ -48,6 +48,7 @@ const TABS = [
   { id: 'payments',  label: 'Payments & Revenue',          icon: DollarSign },
   { id: 'content',   label: 'Feature Matrix',              icon: Package },
   { id: 'ads',       label: 'Ad & Campaign Manager',       icon: Megaphone },
+  { id: 'apikeys',   label: 'API Gateway & Keys',          icon: KeyRound },
 ];
 
 const Card = ({ children, className = '' }) => (
@@ -1474,6 +1475,339 @@ function AdCampaignManagerTab() {
   );
 }
 
+// ─── TAB 7: Developer API Gateway Telemetry & Controls ───────────────────────
+function ApiGatewayTelemetryTab() {
+  const { currentUser } = useAuth();
+  const [overview, setOverview] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [search, setSearch] = useState('');
+  const [busyId, setBusyId] = useState('');
+  const [expandedUid, setExpandedUid] = useState('');
+
+  const loadOverview = useCallback(async () => {
+    if (!currentUser) return;
+    setLoading(true);
+    setError('');
+    try {
+      const token = await currentUser.getIdToken();
+      const res = await fetch('/api/api-keys?admin=1', {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) {
+        throw new Error(json?.error || 'Failed to load API gateway overview.');
+      }
+      setOverview(json);
+    } catch (err) {
+      setError(err?.message || 'Unable to load API gateway telemetry.');
+    } finally {
+      setLoading(false);
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
+    loadOverview();
+  }, [loadOverview]);
+
+  const mutateKey = async (action, payload) => {
+    if (!currentUser || busyId) return;
+    const tag = payload.keyId || payload.uid || action;
+    setBusyId(tag);
+    setError('');
+    try {
+      const token = await currentUser.getIdToken();
+      const res = await fetch('/api/api-keys?admin=1', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ admin: true, action, ...payload })
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) {
+        throw new Error(json?.error || `Failed to run ${action}`);
+      }
+      await loadOverview();
+    } catch (err) {
+      setError(err?.message || `Action ${action} failed`);
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const formatPlanDate = value => {
+    if (!value) return '—';
+    try {
+      const d = typeof value?.toDate === 'function' ? value.toDate() : new Date(value);
+      return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleDateString();
+    } catch {
+      return String(value);
+    }
+  };
+
+  const totals = overview?.totals || {};
+  const userRows = useMemo(() => {
+    const list = overview?.users || [];
+    const q = search.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(u =>
+      String(u.email || '').toLowerCase().includes(q) ||
+      String(u.name || '').toLowerCase().includes(q) ||
+      String(u.activeKeyPrefix || '').toLowerCase().includes(q)
+    );
+  }, [overview?.users, search]);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+            API Gateway Telemetry & Developer Keys
+          </h2>
+          <p className="text-xs text-slate-500">
+            Live metrics for {overview?.dateKey || 'Today UTC'} · Single-active-key enforcement across all developer accounts
+          </p>
+        </div>
+        <button
+          onClick={loadOverview}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          Refresh Telemetry
+        </button>
+      </div>
+
+      {error && (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 dark:border-rose-900/50 dark:bg-rose-950/40 px-4 py-3 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <StatCard
+          icon={KeyRound}
+          label="Total Keys Generated"
+          value={Number(totals.totalKeys || 0).toLocaleString()}
+          sub={`${Number(totals.activeKeys || 0)} Active · ${Number(totals.suspendedKeys || 0)} Suspended`}
+          color="sky"
+        />
+        <StatCard
+          icon={Activity}
+          label="Gateway Requests Today"
+          value={Number(totals.requestsToday || 0).toLocaleString()}
+          sub={`All-time: ${Number(totals.totalRequestsAllTime || 0).toLocaleString()} reqs`}
+          color="green"
+        />
+        <StatCard
+          icon={Cpu}
+          label="Tokens Consumed Today"
+          value={Number(totals.totalTokensToday || 0).toLocaleString()}
+          sub={`In: ${Number(totals.inputTokensToday || 0).toLocaleString()} · Out: ${Number(totals.outputTokensToday || 0).toLocaleString()}`}
+          color="purple"
+        />
+        <StatCard
+          icon={Globe}
+          label="Web Searches Today"
+          value={Number(totals.searchesToday || 0).toLocaleString()}
+          sub="Pro tier 3.8 Flash & 4 Hydrogen"
+          color="amber"
+        />
+        <StatCard
+          icon={Zap}
+          label="Active Keys Now"
+          value={Number(totals.activeKeys || 0).toLocaleString()}
+          sub="Strictly max 1 active key per user"
+          color="green"
+        />
+        <StatCard
+          icon={TrendingUp}
+          label="All-Time Gateway Tokens"
+          value={Number(totals.totalTokensAllTime || 0).toLocaleString()}
+          sub="Cumulative public API volume"
+          color="slate"
+        />
+      </div>
+
+      <Card>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            Developer Accounts & Key Usage ({userRows.length})
+          </h3>
+          <div className="relative w-full sm:w-72">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              placeholder="Filter email, name, key prefix..."
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 pl-8 pr-3 py-1.5 text-xs text-slate-900 dark:text-white outline-none focus:border-sky-400"
+            />
+          </div>
+        </div>
+
+        {loading && !overview ? (
+          <div className="py-10 text-center text-xs text-slate-500">Loading API gateway telemetry...</div>
+        ) : userRows.length === 0 ? (
+          <div className="py-10 text-center text-xs text-slate-500">No developer API keys match your filter yet.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] uppercase tracking-wide text-slate-500">
+                  <th className="py-2.5 pr-3">Developer</th>
+                  <th className="py-2.5 px-3">Plan & Pro Window</th>
+                  <th className="py-2.5 px-3">Keys / Active Prefix</th>
+                  <th className="py-2.5 px-3">Today Usage</th>
+                  <th className="py-2.5 px-3">Model Breakdown</th>
+                  <th className="py-2.5 pl-3 text-right">Admin Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                {userRows.map(row => {
+                  const isExpanded = expandedUid === row.uid;
+                  const modelEntries = Object.entries(row.byModel || {});
+                  return (
+                    <React.Fragment key={row.uid}>
+                      <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                        <td className="py-3 pr-3">
+                          <div className="font-semibold text-slate-900 dark:text-white">{row.name || 'Zulora User'}</div>
+                          <div className="text-[11px] text-slate-500">{row.email}</div>
+                        </td>
+                        <td className="py-3 px-3">
+                          <div className="flex items-center gap-1.5">
+                            <Pill label={row.planTier || 'free'} color={row.planTier === 'free' ? 'slate' : 'amber'} />
+                            {row.suspended && <Pill label="suspended" color="red" />}
+                          </div>
+                          {row.planTier !== 'free' && (
+                            <div className="mt-1 text-[10px] text-slate-500">
+                              Start: {formatPlanDate(row.proActivatedAt)} · Exp: {formatPlanDate(row.proExpiresAt)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-3">
+                          <div className="font-semibold text-slate-800 dark:text-slate-200">{row.keysGenerated} keys</div>
+                          <div className="font-mono text-[11px] text-sky-600 dark:text-sky-400">
+                            {row.activeKeyPrefix || 'None Active'}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3">
+                          <div className="font-semibold text-slate-900 dark:text-white">
+                            {Number(row.requestsToday || 0).toLocaleString()} reqs · {Number(row.tokensToday || 0).toLocaleString()} tok
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {Number(row.searchesToday || 0)} searches · Lifetime: {Number(row.requestsTotal || 0).toLocaleString()}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3">
+                          {modelEntries.length === 0 ? (
+                            <span className="text-slate-400">—</span>
+                          ) : (
+                            <div className="flex flex-wrap gap-1">
+                              {modelEntries.map(([mId, stats]) => (
+                                <span
+                                  key={mId}
+                                  className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-700 dark:text-slate-300"
+                                >
+                                  {mId.replace('zulora-', '')}: {stats?.requests || 0}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 pl-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busyId === row.uid}
+                              onClick={() => mutateKey('reset-quota', { uid: row.uid, bonusTokens: 100000 })}
+                              className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-700 hover:bg-sky-100 disabled:opacity-50 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
+                            >
+                              +100k Quota
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setExpandedUid(isExpanded ? '' : row.uid)}
+                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                            >
+                              {isExpanded ? 'Hide Keys' : `Manage (${row.keys?.length || 0})`}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+
+                      {isExpanded && (
+                        <tr>
+                          <td colSpan={6} className="bg-slate-50/90 dark:bg-slate-950/60 px-4 py-3">
+                            <div className="space-y-2">
+                              {(row.keys || []).map(k => (
+                                <div
+                                  key={k.id}
+                                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2"
+                                >
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-semibold text-slate-900 dark:text-white">{k.label}</span>
+                                    <span className="font-mono text-[11px] text-slate-500">{k.keyPrefix}</span>
+                                    <Pill
+                                      label={k.suspended ? 'suspended' : k.isActive ? 'active' : 'stopped'}
+                                      color={k.suspended ? 'red' : k.isActive ? 'green' : 'slate'}
+                                    />
+                                    <span className="text-[11px] text-slate-500">
+                                      Reqs: {Number(k.requestsTotal || 0).toLocaleString()} · In/Out: {(Number(k.inputTokensTotal || 0) + Number(k.outputTokensTotal || 0)).toLocaleString()}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5">
+                                    {k.isActive && !k.suspended && (
+                                      <button
+                                        type="button"
+                                        disabled={busyId === k.id}
+                                        onClick={() => mutateKey('stop', { keyId: k.id })}
+                                        className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+                                      >
+                                        Stop
+                                      </button>
+                                    )}
+                                    {k.suspended ? (
+                                      <button
+                                        type="button"
+                                        disabled={busyId === k.id}
+                                        onClick={() => mutateKey('unsuspend', { keyId: k.id })}
+                                        className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                                      >
+                                        Unsuspend
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={busyId === k.id}
+                                        onClick={() => mutateKey('suspend', { keyId: k.id })}
+                                        className="rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                                      >
+                                        Suspend
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
+
 // ─── MAIN ADMIN PANEL COMPONENT ──────────────────────────────────────────────
 export default function AdminPanel() {
   const { currentUser, logout } = useAuth();
@@ -1581,6 +1915,7 @@ export default function AdminPanel() {
         {activeTab === 'payments' && <PaymentsTab />}
         {activeTab === 'content' && <ContentControl />}
         {activeTab === 'ads' && <AdCampaignManagerTab />}
+        {activeTab === 'apikeys' && <ApiGatewayTelemetryTab />}
       </div>
     </div>
   );
