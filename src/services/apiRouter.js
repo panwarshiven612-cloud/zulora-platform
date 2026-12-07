@@ -27,6 +27,7 @@ import { classifySearchIntent, shouldAutoWebSearch, webSearch, formatCitations }
 import { AI_STUDIO_SYSTEM_PROMPT } from './aiStudioPrompt';
 import { GEMINI_FLASH_MODEL_ID, GEMINI_MODELS, GEMINI_PRO_MODEL_ID, isCodeGenerationPrompt, isWebsiteGenerationPrompt, normalizeGeminiModelId, toGeminiInlineData } from './aiModels';
 import { WEBSITE_BUILD_SYSTEM_PROMPT } from './websiteBuildPrompt';
+import { ANIMATION_BUILD_SYSTEM_PROMPT, GAME_BUILD_SYSTEM_PROMPT, isAnimationGenerationPrompt, isGameGenerationPrompt } from './gameAndMotionPrompts';
 import { buildImagePrompt } from './imageGen';
 import { buildHydrogenQuotaMessage, checkHydrogenDailyQuota, recordHydrogenDailyUsage } from '../lib/ai/quota';
 import { isHydrogenModel } from '../lib/ai/models';
@@ -72,6 +73,8 @@ const providerSystemPrompt = options => [
   buildSystemPrompt(options.contextMemory, undefined, options.aiBrain, options.userVault),
   options.studioMode ? AI_STUDIO_SYSTEM_PROMPT : '',
   options.websiteBuild ? WEBSITE_BUILD_SYSTEM_PROMPT : '',
+  options.gameBuild ? GAME_BUILD_SYSTEM_PROMPT : '',
+  options.motionBuild ? ANIMATION_BUILD_SYSTEM_PROMPT : '',
   // MODULE 7: Inject web search grounding
   options.flagship ? FLAGSHIP_SYSTEM_PROMPT : '',
   options._searchContext ? `\nWEB SEARCH RESULTS (cite inline as [1],[2] markers):\n${options._searchContext}` : '',
@@ -411,9 +414,16 @@ const syncUsage = async (result, type, currentUser) => {
   return { ...result, usage: await trackSuccessfulUsage(type, currentUser, estimatedTokens) };
 };
 const isQuotaAuthorityError = error => error instanceof GenerationApiError &&
-  (error.status === 401 || error.status === 403 || error.status === 429 || error.payload?.upgradeRequired || (error.status >= 500 && /Firestore|quota|usage|plan validation|verify sign-in|session/i.test(error.message)));
+  (error.status === 401 || error.status === 403 || error.status === 429 || Boolean(error.payload?.upgradeRequired));
 const ensureGenerationAllowance = async (type, currentUser, requestContext = {}) => {
-  const allowance = await checkGenerationAllowance(type, currentUser, requestContext);
+  let allowance = null;
+  try {
+    allowance = await checkGenerationAllowance(type, currentUser, requestContext);
+  } catch (error) {
+    if (error instanceof GenerationApiError && [401, 403, 429].includes(error.status)) throw error;
+    console.warn(`[Quota] Proceeding cleanly without preflight for ${type}:`, error?.message || error);
+    return;
+  }
   if (allowance && !allowance.allowed) {
     const hardLimit = Boolean(allowance.usage?.blocked || allowance.upgradeRequired);
     throw new GenerationApiError(
@@ -676,32 +686,36 @@ export const apiRouter = {
     const hasMediaAttachments = (options.attachments || []).some(item => /^(?:image|video)\//i.test(String(item.mimeType || '')));
     const vision = hasMediaAttachments;
     const coding = isCodingPrompt(prompt);
-    const websiteBuild = isWebsiteGenerationPrompt(prompt);
+    const gameBuild = isGameGenerationPrompt(prompt);
+    const motionBuild = isAnimationGenerationPrompt(prompt);
+    const websiteBuild = !gameBuild && !motionBuild && isWebsiteGenerationPrompt(prompt);
     const simpleQuery = Boolean(options.simpleQuery);
     const directGeminiModel = String(requestedTier).startsWith('gemini-');
     const flagship = requestedTier === 'gemini-4-hydrogen' || requestedTier === 'think' || requestedTier === 'gemini-2.5-pro' || requestedTier === 'gemini-3.8-flash';
-    const isMotionOrResearch = /\b(?:video|animation|motion|motion\s*graphics?|render|timeline|storyboard|gsap|canvas|keyframe|1080x1920|9:16|mp4|ffmpeg|ui\/ux\s*animation|lottie|threejs|three\.?js|webgl|shader|kinetic|3d\s*game|game|physics|simulation|research|deep\s*dive|in-depth|cite|citation|paper|sources|benchmark|analysis|audit|compare|investigate|thorough|diagram|html5|svg)\b/i.test(prompt);
+    const isMotionOrResearch = motionBuild || gameBuild || /\b(?:video|animation|motion|motion\s*graphics?|render|timeline|storyboard|gsap|canvas|keyframe|1080x1920|9:16|mp4|ffmpeg|ui\/ux\s*animation|lottie|threejs|three\.?js|webgl|shader|kinetic|3d\s*game|game|physics|simulation|research|deep\s*dive|in-depth|cite|citation|paper|sources|benchmark|analysis|audit|compare|investigate|thorough|diagram|html5|svg)\b/i.test(prompt);
     const effortNormRaw = String(options.effortLevel || options.effort || 'medium').toLowerCase();
     const isAutoSimpleFast =
       requestedTier === 'auto' &&
       !vision &&
       !coding &&
       !websiteBuild &&
+      !gameBuild &&
+      !motionBuild &&
       !isMotionOrResearch &&
       !options.webSearch &&
       prompt.trim().length > 0 &&
       prompt.trim().length < 220 &&
       (prompt.match(/[.!?]+(?=\s|$)/g) || []).length <= 2;
     const effortNorm = isAutoSimpleFast ? 'low' : effortNormRaw;
-    const isComplex = coding || websiteBuild || isMotionOrResearch || vision || (!isAutoSimpleFast && (effortNorm === 'high' || effortNorm === 'extra' || effortNorm === 'max'));
+    const isComplex = coding || websiteBuild || gameBuild || motionBuild || isMotionOrResearch || vision || (!isAutoSimpleFast && (effortNorm === 'high' || effortNorm === 'extra' || effortNorm === 'max'));
     const strictModel = requestedTier !== 'auto';
     const autoTier = isComplex ? 'gemini-3.8-flash' : 'gemini-3.5-flash-lite';
     const tier = vision
       ? (directGeminiModel ? requestedTier : 'gemini-3.8-flash')
       : requestedTier === 'auto' ? autoTier : requestedTier;
-    const highTierCodeRequest = (coding || websiteBuild || isMotionOrResearch) && (flagship || requestedTier === 'gemini-3.8-flash' || requestedTier === 'auto' || requestedTier === 'pro');
-    const tokenBudget = resolveTokenBudget(effortNorm, coding || websiteBuild, isMotionOrResearch);
-    options = { ...options, strictModel, coding, websiteBuild, flagship: highTierCodeRequest || isComplex, maxTokens: Math.max(tokenBudget, isComplex ? CODE_GENERATION_MAX_TOKENS : 16_384), tier, preferBestKey: flagship || isComplex, streamState: options.streamState || { sent: false } };
+    const highTierCodeRequest = (coding || websiteBuild || gameBuild || motionBuild || isMotionOrResearch) && (flagship || requestedTier === 'gemini-3.8-flash' || requestedTier === 'auto' || requestedTier === 'pro');
+    const tokenBudget = resolveTokenBudget(effortNorm, coding || websiteBuild || gameBuild || motionBuild, isMotionOrResearch);
+    options = { ...options, strictModel, coding, websiteBuild, gameBuild, motionBuild, flagship: highTierCodeRequest || isComplex, maxTokens: Math.max(tokenBudget, isComplex ? CODE_GENERATION_MAX_TOKENS : 16_384), tier, preferBestKey: flagship || isComplex, streamState: options.streamState || { sent: false } };
 
     // Smart Auto Search & Real-World Image Discovery (blocks greetings like "Hi")
     const searchIntent = classifySearchIntent(prompt, {

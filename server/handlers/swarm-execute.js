@@ -13,6 +13,8 @@ import { apiKeyPool } from './apiKeyPool.js';
 import { getUserPlanDetails } from './apiKeysStore.js';
 import { FieldValue, getAdminFirestoreSafe, hasFirebaseAdminCredentials } from './firebaseAdmin.js';
 import { ZULORA_GATEWAY_IDENTITY_PROMPT, sanitizeZuloraIdentityText } from './identity.js';
+import { ANIMATION_BUILD_SYSTEM_PROMPT, GAME_BUILD_SYSTEM_PROMPT } from '../../src/services/gameAndMotionPrompts.js';
+import { WEBSITE_BUILD_SYSTEM_PROMPT } from '../../src/services/websiteBuildPrompt.js';
 import { smartBrowse } from '../../src/lib/search/webBrowserCore.js';
 import { classifySearchIntent } from '../../src/lib/search/searchClassifier.js';
 
@@ -434,10 +436,10 @@ export default async function handler(req, res) {
 
     // ── PHASE 2: Domain Specialists & Fast High-Token Streaming Synthesis ───────────────────
     const specialistSpecs = domain === '3d_game'
-      ? 'Complete Three.js WebGL game (via unpkg/jsdelivr CDN script + clean canvas fallback), hemisphere + shadow-casting directional + rim lights, procedural PBR MeshStandardMaterial textures, delta-time collision/physics, WASD/Arrows + mobile touch HUD, score/restart, and procedural Web Audio synth sound FX.'
+      ? GAME_BUILD_SYSTEM_PROMPT
       : domain === 'animation'
-        ? 'Smooth 60fps HTML5 Canvas + SVG kinetic motion graphics, multi-scene timeline, interactive play/pause/speed/reset controls + postMessage API, and Web Audio synth pulse toggle.'
-        : 'Complete responsive UI, crisp typography, interactive state & persistence where helpful, subtle Web Audio UI feedback, and zero broken links or stubs.';
+        ? ANIMATION_BUILD_SYSTEM_PROMPT
+        : WEBSITE_BUILD_SYSTEM_PROMPT;
 
     const hasFinishedHtml = Boolean(artifactCode && /<\/html>\s*$/i.test(artifactCode.trim()) && artifactCode.length >= 2200);
     if (!hasFinishedHtml) {

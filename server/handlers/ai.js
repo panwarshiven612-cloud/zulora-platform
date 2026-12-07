@@ -6,6 +6,7 @@ import { AI_STUDIO_SYSTEM_PROMPT } from '../../src/services/aiStudioPrompt.js';
 import { GEMINI_PRO_MODEL_ID, isCodeGenerationPrompt, isWebsiteGenerationPrompt, normalizeGeminiModelId, toGeminiInlineData } from '../../src/services/aiModels.js';
 import { isResearchQuery, ZULORA_RESEARCH_8_PART_PROMPT } from '../../src/lib/ai/researchFormatter.js';
 import { WEBSITE_BUILD_SYSTEM_PROMPT } from '../../src/services/websiteBuildPrompt.js';
+import { ANIMATION_BUILD_SYSTEM_PROMPT, GAME_BUILD_SYSTEM_PROMPT, isAnimationGenerationPrompt, isGameGenerationPrompt } from '../../src/services/gameAndMotionPrompts.js';
 import { buildImagePrompt } from '../../src/services/imageGen.js';
 import { refineVideoPrompt } from '../../src/services/videoPrompt.js';
 import { shouldAutoWebSearch, webSearch } from '../../src/services/webSearch.js';
@@ -412,7 +413,12 @@ async function incrementTokenUsage(uid, estimatedTokens = 1000, allowOverage = f
     if (!begin.ok) throw new Error('Could not start Firestore token usage transaction.');
     const transaction = (await begin.json()).transaction;
     const { profile, error } = await readUsageProfile(uid, adminToken, transaction);
-    if (error) throw new Error(error);
+    if (error) {
+      await fetchWithTimeout(`${firestoreRoot()}:rollback`, {
+        method: 'POST', headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ transaction })
+      }, 4_000).catch(() => {});
+      return { allowed: true, reservationId: null, fallback: true };
+    }
     const state = tokenUsageState(profile);
     const tokenEvents = [...state.usage.tokenEvents];
     const reservationIndex = reservationId ? tokenEvents.findIndex(event => event.id === reservationId) : -1;
@@ -461,7 +467,12 @@ export async function reserveVoiceUsage(uid, characterCount, requestId = '', req
     if (!begin.ok) throw new Error('Could not start the voice usage transaction.');
     const transaction = (await begin.json()).transaction;
     const { profile, error } = await readUsageProfile(uid, adminToken, transaction);
-    if (error) throw new Error(error);
+    if (error) {
+      await fetchWithTimeout(`${firestoreRoot()}:rollback`, {
+        method: 'POST', headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ transaction })
+      }, 4_000).catch(() => {});
+      return { allowed: true, reservationId: null, fallback: true };
+    }
     const state = tokenUsageState(profile, now);
     const events = (Array.isArray(state.usage.voiceEvents) ? state.usage.voiceEvents : [])
       .filter(event => Number(event.timestamp) > now - CHAT_WINDOW_MS && Number(event.timestamp) <= now)
@@ -508,7 +519,12 @@ async function registerPromptAttempt(uid, estimatedTokens = 9_000, allowOverage 
     if (!begin.ok) throw new Error('Could not start the Firestore rate-limit transaction.');
     const transaction = (await begin.json()).transaction;
     const { profile, error } = await readUsageProfile(uid, adminToken, transaction);
-    if (error) throw new Error(error);
+    if (error) {
+      await fetchWithTimeout(`${firestoreRoot()}:rollback`, {
+        method: 'POST', headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ transaction })
+      }, 4_000).catch(() => {});
+      return { allowed: true, reservationId: null, fallback: true };
+    }
     const state = tokenUsageState(profile, now);
     if (state.chatRequestTimes.length >= CHAT_REQUEST_LIMIT) {
       await fetchWithTimeout(`${firestoreRoot()}:rollback`, {
@@ -995,40 +1011,45 @@ async function enforceHydrogenDailyQuota(uid) {
   if (!uid || !firestoreAdminCredentials()) {
     return { allowed: true, used: 0, limit: HYDROGEN_DAILY_LIMITS.free, planTier: 'free' };
   }
-  const adminToken = await firestoreAccessToken();
-  const projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || 'zulora-al';
-  const dateKey = `daily_${new Date().toISOString().slice(0, 10)}`;
-  const docName = `projects/${encodeURIComponent(projectId)}/databases/(default)/documents/users/${encodeURIComponent(uid)}/usage/${encodeURIComponent(dateKey)}`;
-  const docUrl = `https://firestore.googleapis.com/v1/${docName}`;
+  try {
+    const adminToken = await firestoreAccessToken();
+    const projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || 'zulora-al';
+    const dateKey = `daily_${new Date().toISOString().slice(0, 10)}`;
+    const docName = `projects/${encodeURIComponent(projectId)}/databases/(default)/documents/users/${encodeURIComponent(uid)}/usage/${encodeURIComponent(dateKey)}`;
+    const docUrl = `https://firestore.googleapis.com/v1/${docName}`;
 
-  const [planResult, usageRes] = await Promise.all([
-    readPlan(uid),
-    fetchWithTimeout(docUrl, { headers: { Authorization: `Bearer ${adminToken}` } }, 5_000)
-  ]);
-  const tierRaw = String(planResult?.planTier || 'free').toLowerCase();
-  const planTier = tierRaw.includes('ultra') ? 'ultra' : tierRaw.includes('pro') ? 'pro' : 'free';
-  const limit = HYDROGEN_DAILY_LIMITS[planTier] || HYDROGEN_DAILY_LIMITS.free;
+    const [planResult, usageRes] = await Promise.all([
+      readPlan(uid),
+      fetchWithTimeout(docUrl, { headers: { Authorization: `Bearer ${adminToken}` } }, 5_000)
+    ]);
+    const tierRaw = String(planResult?.planTier || 'free').toLowerCase();
+    const planTier = tierRaw.includes('ultra') ? 'ultra' : tierRaw.includes('pro') ? 'pro' : 'free';
+    const limit = HYDROGEN_DAILY_LIMITS[planTier] || HYDROGEN_DAILY_LIMITS.free;
 
-  const existing = usageRes.ok ? await usageRes.json() : null;
-  const currentCount = Number(existing?.fields?.hydrogenCount?.integerValue || existing?.fields?.hydrogenCount?.doubleValue || 0) || 0;
-  if (currentCount >= limit) {
-    return { allowed: false, used: currentCount, limit, planTier, dateKey };
+    const existing = usageRes.ok ? await usageRes.json() : null;
+    const currentCount = Number(existing?.fields?.hydrogenCount?.integerValue || existing?.fields?.hydrogenCount?.doubleValue || 0) || 0;
+    if (currentCount >= limit) {
+      return { allowed: false, used: currentCount, limit, planTier, dateKey };
+    }
+
+    const nextCount = currentCount + 1;
+    await fetchWithTimeout(`${docUrl}?updateMask.fieldPaths=dateKey&updateMask.fieldPaths=hydrogenCount&updateMask.fieldPaths=updatedAt`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fields: {
+          dateKey: { stringValue: dateKey },
+          hydrogenCount: { integerValue: String(nextCount) },
+          updatedAt: { integerValue: String(Date.now()) }
+        }
+      })
+    }, 5_000).catch(() => {});
+
+    return { allowed: true, used: nextCount, limit, planTier, dateKey };
+  } catch (error) {
+    console.warn('Hydrogen daily quota lookup failed (failing open):', error?.message || error);
+    return { allowed: true, used: 0, limit: HYDROGEN_DAILY_LIMITS.free, planTier: 'free', fallback: true };
   }
-
-  const nextCount = currentCount + 1;
-  await fetchWithTimeout(`${docUrl}?updateMask.fieldPaths=dateKey&updateMask.fieldPaths=hydrogenCount&updateMask.fieldPaths=updatedAt`, {
-    method: 'PATCH',
-    headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      fields: {
-        dateKey: { stringValue: dateKey },
-        hydrogenCount: { integerValue: String(nextCount) },
-        updatedAt: { integerValue: String(Date.now()) }
-      }
-    })
-  }, 5_000).catch(() => {});
-
-  return { allowed: true, used: nextCount, limit, planTier, dateKey };
 }
 
 async function tryGeminiWithModelFallback(messages, options = {}) {
@@ -1158,8 +1179,10 @@ async function generateChat(body, streamOptions = {}) {
   const requestedPreference = normalizeModelPreference(body.modelId || body.modelPreference || body.model);
   const rawEffortLevel = String(body.effortLevel || 'medium').toLowerCase();
   const latestUserPrompt = [...(Array.isArray(body.messages) ? body.messages : [])].reverse().find(message => message?.role === 'user')?.content || '';
-  const websiteBuild = isWebsiteGenerationPrompt(latestUserPrompt);
-  const coding = isCodeGenerationRequest({ messages: [{ role: 'user', content: latestUserPrompt }] });
+  const gameBuild = isGameGenerationPrompt(latestUserPrompt);
+  const motionBuild = isAnimationGenerationPrompt(latestUserPrompt);
+  const websiteBuild = !gameBuild && !motionBuild && isWebsiteGenerationPrompt(latestUserPrompt);
+  const coding = isCodeGenerationRequest({ messages: [{ role: 'user', content: latestUserPrompt }] }) || gameBuild || motionBuild;
   const researchMode = isResearchQuery(latestUserPrompt, requestedPreference);
   const rawAttachments = Array.isArray(body?.attachments) ? body.attachments : [];
   const videoFiles = Array.isArray(body?.videoFiles)
@@ -1183,6 +1206,8 @@ async function generateChat(body, streamOptions = {}) {
     !vision &&
     !coding &&
     !websiteBuild &&
+    !gameBuild &&
+    !motionBuild &&
     !researchMode &&
     !wantsWebSearch &&
     latestUserPrompt.trim().length > 0 &&
@@ -1273,7 +1298,7 @@ async function generateChat(body, streamOptions = {}) {
     ['high', 'extra', 'max'].includes(effortLevel) ||
     wantsWebSearch ||
     /\b(?:complex|think deeply|reason(?:ing)?|analy[sz]e|analysis|architecture|derive|evaluate|proof|step by step|high reason|diagram|portfolio|3d|three\.?js|webgl|game|animation)\b/i.test(latestUserPrompt);
-  const isHeavyTask = vision || coding || websiteBuild || researchMode || complex;
+  const isHeavyTask = vision || coding || websiteBuild || gameBuild || motionBuild || researchMode || complex;
 
   const systemPrompt = [
     ZULORA_GATEWAY_IDENTITY_PROMPT,
@@ -1282,6 +1307,8 @@ async function generateChat(body, streamOptions = {}) {
     flagship || isHeavyTask ? FLAGSHIP_SYSTEM_PROMPT : '',
     body.studioMode ? AI_STUDIO_SYSTEM_PROMPT : '',
     websiteBuild ? WEBSITE_BUILD_SYSTEM_PROMPT : '',
+    gameBuild ? GAME_BUILD_SYSTEM_PROMPT : '',
+    motionBuild ? ANIMATION_BUILD_SYSTEM_PROMPT : '',
     researchMode ? ZULORA_RESEARCH_8_PART_PROMPT : '',
     researchContext
   ].filter(Boolean).join('\n\n');
@@ -2021,8 +2048,8 @@ export default async function handler(req, res) {
     let limit;
     try { limit = await reserveGuestRequest(req); }
     catch (error) {
-      console.warn('Guest chat request limit could not be checked:', error?.message || error);
-      return rejectRequest(503, 'Guest chat is temporarily unavailable. Please retry in a moment.');
+      console.warn('Guest chat request limit fell back to fail-open:', error?.message || error);
+      limit = { allowed: true, count: 1, resetAt: Date.now() + GUEST_WINDOW_MS };
     }
     if (!limit.allowed) return rejectRequest(429, 'You have used all 10 free demo questions. Sign in with Google to unlock unlimited access.', { guestLimit: GUEST_CHAT_LIMIT, resetAt: new Date(limit.resetAt).toISOString() });
   } else {
@@ -2040,13 +2067,15 @@ export default async function handler(req, res) {
     if (allowanceOnly) {
       if (!firestoreAdminCredentials()) return json(res, 200, { allowance: null, quotaSource: 'client' });
       let before;
-      try { before = await readPlan(uid); }
-      catch (error) {
+      let bucket;
+      try {
+        before = await readPlan(uid);
+        if (before.error) return json(res, 200, { allowance: null, quotaSource: 'client' });
+        bucket = await readTokenUsageState(uid);
+      } catch (error) {
         console.warn('Server quota preflight fell back to the client store:', error.message);
         return json(res, 200, { allowance: null, quotaSource: 'client' });
       }
-      if (before.error) return json(res, 200, { allowance: null, quotaSource: 'client' });
-      const bucket = await readTokenUsageState(uid);
       const status = {
         usedPercent: Math.max(0, Math.min(100, Math.floor((bucket.current / bucket.limit) * 100))),
         usedTokens: bucket.current, tokenLimit: bucket.limit,
@@ -2098,10 +2127,11 @@ export default async function handler(req, res) {
           if (preference === 'think' && !flagshipRequest) {
             const before = await readPlan(uid);
             profileTier = before.planTier;
-            if (before.error) return rejectRequest(503, before.error);
-            const normalizedTier = String(profileTier || '').toLowerCase().replace(/[ _-]/g, '');
-            if (!normalizedTier.includes('pro') && !normalizedTier.includes('ultra')) {
-              return rejectRequest(403, 'The Zulora 3.1 Pro Ultra model requires a Pro or Ultra subscription for non-code requests.', { upgradeRequired: true });
+            if (!before.error && profileTier) {
+              const normalizedTier = String(profileTier).toLowerCase().replace(/[ _-]/g, '');
+              if (!normalizedTier.includes('pro') && !normalizedTier.includes('ultra')) {
+                return rejectRequest(403, 'The Zulora 3.1 Pro Ultra model requires a Pro or Ultra subscription for non-code requests.', { upgradeRequired: true });
+              }
             }
           }
 
@@ -2113,12 +2143,12 @@ export default async function handler(req, res) {
             if (promptRate.requestLimit) return rejectRequest(429, 'You have used all 60 chat requests in this rolling 4-hour window.', { upgradeRequired: false, usage: { blocked: true, ...promptRate } });
             return rejectRequest(429, 'Your four-hour AI credit allocation is used. It refreshes automatically as earlier usage expires.', { upgradeRequired: false, usage: { blocked: true, ...promptRate } });
           }
-          chatReservationId = promptRate.reservationId;
+          chatReservationId = promptRate.reservationId || null;
         }
-        usageTrackingAvailable = true;
+        usageTrackingAvailable = type !== 'chat' || Boolean(chatReservationId);
       } catch (error) {
-        console.warn('Firestore rolling chat limit could not be checked:', error?.message || error);
-        if (type === 'chat') return rejectRequest(503, 'Usage limits are temporarily unavailable. Please retry in a moment.');
+        console.warn('Firestore rolling chat limit fallback (continuing unblocked):', error?.message || error);
+        usageTrackingAvailable = false;
       }
     }
 

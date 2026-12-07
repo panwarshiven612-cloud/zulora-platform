@@ -879,60 +879,70 @@ export const firestoreService = {
    * the authoritative check and increments usage after successful generation.
    */
   async checkUsageAllowance(uid, type = 'chat', options = {}) {
-    let profile = await this.getUserProfile(uid);
-    if (profile?.blocked) {
-      return {
-        allowed: false,
-        upgradeRequired: false,
-        usage: { blocked: true },
-        tier: getTier(profile),
-        error: 'Your account has been suspended by an administrator.'
+    try {
+      let profile = await this.getUserProfile(uid);
+      if (profile?.blocked) {
+        return {
+          allowed: false,
+          upgradeRequired: false,
+          usage: { blocked: true },
+          tier: getTier(profile),
+          error: 'Your account has been suspended by an administrator.'
+        };
+      }
+      profile = this.evaluateUsageWindows(profile);
+
+      const limits = this.getProfileLimits(profile);
+      const tokenLimit = this.getProfileTokenLimit(profile);
+      const actionStatus = await rateLimiter.check(uid, type, limits[type], tokenLimit);
+
+      const tokenWindowStart = Number(profile.usage?.tokenWindowStart) || Date.now();
+      const tokenExpired = Date.now() - tokenWindowStart >= TOKEN_WINDOW_MS || tokenWindowStart > Date.now();
+      const tokenUsed = tokenExpired ? 0 : Math.max(0, Number(profile.usage?.tokenUsed) || 0);
+      const tokenAllowed = options.skipTokenLimit || tokenUsed < tokenLimit;
+      const tokenStatus = {
+        usedPercent: Math.max(0, Math.min(100, Math.floor((tokenUsed / tokenLimit) * 100))),
+        resetAt: new Date(tokenExpired ? Date.now() : tokenWindowStart + TOKEN_WINDOW_MS).toISOString(),
+        blocked: !tokenAllowed
       };
-    }
-    profile = this.evaluateUsageWindows(profile);
+      if (!actionStatus.allowed) {
+        return {
+          allowed: false,
+          upgradeRequired: true,
+          usage: {
+            ...tokenStatus,
+            actionCount: actionStatus.count,
+            actionLimit: actionStatus.limit,
+            actionUsedPercent: actionStatus.actionUsedPercent,
+            actionResetAt: new Date(actionStatus.resetAt).toISOString(),
+            blocked: true
+          },
+          tier: getTier(profile),
+          error: `${type} quota reached. Please wait for the quota window to reset.`
+        };
+      }
+      if (!tokenAllowed) return { allowed: false, usage: tokenStatus, tier: getTier(profile), error: 'Four-hour AI credit allocation reached.' };
 
-    const limits = this.getProfileLimits(profile);
-    const tokenLimit = this.getProfileTokenLimit(profile);
-    const actionStatus = await rateLimiter.check(uid, type, limits[type], tokenLimit);
-
-    const tokenWindowStart = Number(profile.usage?.tokenWindowStart) || Date.now();
-    const tokenExpired = Date.now() - tokenWindowStart >= TOKEN_WINDOW_MS || tokenWindowStart > Date.now();
-    const tokenUsed = tokenExpired ? 0 : Math.max(0, Number(profile.usage?.tokenUsed) || 0);
-    const tokenAllowed = options.skipTokenLimit || tokenUsed < tokenLimit;
-    const tokenStatus = {
-      usedPercent: Math.max(0, Math.min(100, Math.floor((tokenUsed / tokenLimit) * 100))),
-      resetAt: new Date(tokenExpired ? Date.now() : tokenWindowStart + TOKEN_WINDOW_MS).toISOString(),
-      blocked: !tokenAllowed
-    };
-    if (!actionStatus.allowed) {
       return {
-        allowed: false,
-        upgradeRequired: true,
+        allowed: true,
         usage: {
           ...tokenStatus,
           actionCount: actionStatus.count,
           actionLimit: actionStatus.limit,
           actionUsedPercent: actionStatus.actionUsedPercent,
-          actionResetAt: new Date(actionStatus.resetAt).toISOString(),
-          blocked: true
+          actionResetAt: new Date(actionStatus.resetAt).toISOString()
         },
-        tier: getTier(profile),
-        error: `${type} quota reached. Please wait for the quota window to reset.`
+        tier: profile.planTier || profile.tier || TIERS.FREE
+      };
+    } catch (error) {
+      console.warn('[FirestoreService] Usage allowance lookup failed, failing open:', error?.message || error);
+      return {
+        allowed: true,
+        usage: { usedPercent: 0, blocked: false },
+        tier: TIERS.FREE,
+        fallback: true
       };
     }
-    if (!tokenAllowed) return { allowed: false, usage: tokenStatus, tier: getTier(profile), error: 'Four-hour AI credit allocation reached.' };
-
-    return {
-      allowed: true,
-      usage: {
-        ...tokenStatus,
-        actionCount: actionStatus.count,
-        actionLimit: actionStatus.limit,
-        actionUsedPercent: actionStatus.actionUsedPercent,
-        actionResetAt: new Date(actionStatus.resetAt).toISOString()
-      },
-      tier: profile.planTier || profile.tier || TIERS.FREE
-    };
   },
 
   /** Local quota cache used when a generation is served by a browser fallback. */

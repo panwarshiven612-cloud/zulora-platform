@@ -455,7 +455,7 @@ export async function requestVideoGeneration(payload, currentUser, onProgress, e
 }
 
 export async function checkGenerationAllowance(type, currentUser, requestContext = {}) {
-  let result;
+  let result = null;
   try { result = await requestGeneration('allowance', { usageType: type, ...requestContext }, currentUser); }
   catch (error) {
     if (error instanceof GenerationApiError && [403, 429].includes(error.status)) {
@@ -466,14 +466,21 @@ export async function checkGenerationAllowance(type, currentUser, requestContext
         tier: error.payload?.planTier
       };
     }
-    throw error;
+    if (error instanceof GenerationApiError && error.status === 401) throw error;
+    console.warn(`[Allowance] Server preflight fallback for ${type}:`, error?.message || error);
+    result = null;
   }
   const serverAllowance = result?.allowance || null;
   if (serverAllowance && !serverAllowance.allowed) return serverAllowance;
   if (!currentUser?.uid) return serverAllowance;
-  const clientAllowance = await firestoreService.checkUsageAllowance(currentUser.uid, type, { skipTokenLimit: Boolean(requestContext.skipTokenLimit) });
-  if (clientAllowance && !clientAllowance.allowed) return clientAllowance;
-  return serverAllowance || clientAllowance || null;
+  try {
+    const clientAllowance = await firestoreService.checkUsageAllowance(currentUser.uid, type, { skipTokenLimit: Boolean(requestContext.skipTokenLimit) });
+    if (clientAllowance && !clientAllowance.allowed) return clientAllowance;
+    return serverAllowance || clientAllowance || null;
+  } catch (error) {
+    console.warn(`[Allowance] Client usage check fallback for ${type}:`, error?.message || error);
+    return serverAllowance || { type, allowed: true, quotaSource: 'fallback' };
+  }
 }
 
 export async function trackSuccessfulUsage(type, currentUser, estimatedTokens = undefined) {
@@ -481,8 +488,8 @@ export async function trackSuccessfulUsage(type, currentUser, estimatedTokens = 
     const result = await requestGeneration('usage', { usageType: type, estimatedTokens }, currentUser);
     return result?.usage || { type, tracked: false };
   } catch (error) {
-    if (error instanceof GenerationApiError && (error.status === 401 || error.status === 403 || error.status >= 500)) throw error;
-    console.warn(`[Usage] Could not sync ${type} quota to the server:`, error.message);
+    if (error instanceof GenerationApiError && (error.status === 401 || error.status === 403)) throw error;
+    console.warn(`[Usage] Could not sync ${type} quota to the server (continuing):`, error?.message || error);
     return { type, tracked: false };
   }
 }
