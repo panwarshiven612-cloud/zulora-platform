@@ -863,6 +863,251 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
     return q;
   }, [currentUser?.uid, isPro, userProfile?.isPro, userProfile?.planTier, userProfile?.tier]);
 
+  const executeSwarmPipeline = useCallback(async ({
+    promptText,
+    checkpointData = null,
+    controller,
+    targetAssistantId,
+    targetSessionId,
+    targetSessionTitle,
+    baseMessages,
+    stepPushFn
+  }) => {
+    const startTime = Date.now();
+    const isResume = Boolean(checkpointData);
+    const effectiveIsPro = Boolean(isPro || userProfile?.isPro || /pro|ultra/i.test(String(userProfile?.planTier || userProfile?.tier || '')));
+    if (!isResume) {
+      const qCheck = await checkSwarmDailyQuota(currentUser?.uid, userProfile?.planTier || 'free', effectiveIsPro);
+      setSwarmQuota(qCheck);
+      if (!qCheck.allowed && !effectiveIsPro) {
+        const quotaMsg = {
+          id: targetAssistantId,
+          role: 'assistant',
+          content: buildSwarmQuotaMessage(qCheck),
+          timestamp: Date.now(),
+          model: 'Zulora Swarm · Quota',
+          provider: 'Zulora Swarm'
+        };
+        setMessages([...baseMessages.filter(m => m.id !== targetAssistantId), quotaMsg]);
+        setIsPricingModalOpen(true);
+        return;
+      }
+    }
+
+    const doneSet = new Set(Array.isArray(checkpointData?.completedAgents) ? checkpointData.completedAgents : []);
+    const initialSquad = (effectiveIsPro ? SWARM_AGENT_ROSTER : SWARM_AGENT_ROSTER.filter(a => !a.proOnly))
+      .map(a => ({ ...a, status: doneSet.has(a.id) ? 'done' : 'queued', note: doneSet.has(a.id) ? 'Restored from checkpoint' : '' }));
+    let liveSwarm = {
+      runId: checkpointData?.runId || `swarm_${Date.now()}`,
+      prompt: checkpointData?.prompt || promptText,
+      domain: checkpointData?.domain || 'app',
+      tier: effectiveIsPro ? 'pro' : 'free',
+      squadSize: initialSquad.length,
+      agents: initialSquad,
+      feed: Array.isArray(checkpointData?.searches) && checkpointData.blueprint
+        ? [{ id: `resume_${Date.now()}`, agentId: 'lead_planner', agentName: 'Checkpoint Manager', section: 'resume', title: `Resuming from ${checkpointData.step}`, content: 'Continuing cleanly without losing completed work.', timestamp: Date.now() }]
+        : [],
+      searches: Array.isArray(checkpointData?.searches) ? checkpointData.searches : [],
+      artifactCode: String(checkpointData?.artifactCode || ''),
+      architectureMarkdown: String(checkpointData?.blueprint || ''),
+      qaChecks: Array.isArray(checkpointData?.qaChecks) ? checkpointData.qaChecks : [],
+      critiquePassCount: Number(checkpointData?.critiquePassCount || 0),
+      tokenUsage: checkpointData?.tokenUsage || { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      status: 'running',
+      checkpoint: checkpointData || undefined
+    };
+
+    const persistCheckpoint = (cp) => {
+      if (!cp) return;
+      try { localStorage.setItem(`zulora_swarm_checkpoint_${currentUser?.uid || 'guest'}`, JSON.stringify(cp)); } catch { /* ignore */ }
+    };
+
+    setSwarmState({ ...liveSwarm });
+    setSwarmDrawerOpen(true);
+    stepPushFn?.(isResume ? `Resuming Swarm from checkpoint (${checkpointData?.step})...` : `Deploying ${initialSquad.length}-Agent Autonomous Swarm squad...`, 'running');
+
+    let completedPayload = null;
+    let streamedCodeBuf = String(checkpointData?.artifactCode || '');
+
+    try {
+      const idToken = currentUser?.getIdToken ? await currentUser.getIdToken().catch(() => '') : '';
+      const swarmResp = await fetch('/api/swarm/execute', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
+        },
+        body: JSON.stringify({
+          prompt: promptText,
+          enableWebSearch: Boolean(enableWebSearch),
+          planTier: effectiveIsPro ? 'pro' : (userProfile?.planTier || 'free'),
+          isResume,
+          ...(checkpointData ? { checkpoint: checkpointData } : {})
+        })
+      });
+
+      const contentType = swarmResp.headers.get('content-type') || '';
+      if (!swarmResp.ok || !contentType.includes('text/event-stream') || !swarmResp.body) {
+        const errRaw = await swarmResp.text().catch(() => '');
+        let errJson = null;
+        try { errJson = errRaw ? JSON.parse(errRaw) : null; } catch { errJson = null; }
+        if (errJson?.swarmLimitReached) setIsPricingModalOpen(true);
+        throw new Error(errJson?.error || `Swarm failed (HTTP ${swarmResp.status})`);
+      }
+
+      const reader = swarmResp.body.getReader();
+      const decoder = new TextDecoder();
+      let sseBuf = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        sseBuf += decoder.decode(value || new Uint8Array(), { stream: !done });
+        const frames = sseBuf.split('\n\n');
+        sseBuf = frames.pop() || '';
+        for (const frame of frames) {
+          const eventMatch = frame.match(/^event:\s*([^\r\n]+)/m);
+          const dataLines = frame.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim());
+          if (!eventMatch || !dataLines.length) continue;
+          const evtName = eventMatch[1].trim();
+          let payload = null;
+          try { payload = JSON.parse(dataLines.join('\n')); } catch { continue; }
+
+          if (evtName === 'swarm_init') {
+            liveSwarm = {
+              ...liveSwarm,
+              runId: payload.runId || liveSwarm.runId,
+              domain: payload.domain || liveSwarm.domain,
+              tier: payload.tier || liveSwarm.tier,
+              squadSize: payload.squadSize || liveSwarm.squadSize,
+              agents: Array.isArray(payload.agents) ? payload.agents : liveSwarm.agents
+            };
+          } else if (evtName === 'agent_status') {
+            liveSwarm = {
+              ...liveSwarm,
+              agents: liveSwarm.agents.map(a =>
+                a.id === payload.agentId ? { ...a, status: payload.status, note: payload.note || a.note } : a
+              )
+            };
+            if (payload.status === 'running') {
+              stepPushFn?.(`${payload.name}: ${payload.note || 'Working...'}`, 'running');
+            }
+          } else if (evtName === 'search_event') {
+            liveSwarm = { ...liveSwarm, searches: [...liveSwarm.searches, payload] };
+          } else if (evtName === 'blackboard_update') {
+            liveSwarm = {
+              ...liveSwarm,
+              feed: [...liveSwarm.feed, payload],
+              ...(payload.section === 'strategyPlan' ? { architectureMarkdown: payload.content } : {})
+            };
+          } else if (evtName === 'code_chunk') {
+            if (payload.reset) {
+              streamedCodeBuf = payload.delta || '';
+            } else {
+              if (payload.refinementPass && payload.refinementPass > liveSwarm.critiquePassCount) {
+                streamedCodeBuf = '';
+              }
+              streamedCodeBuf += payload.delta || '';
+            }
+            liveSwarm = {
+              ...liveSwarm,
+              critiquePassCount: payload.refinementPass || liveSwarm.critiquePassCount,
+              artifactCode: streamedCodeBuf
+            };
+          } else if (evtName === 'qa_report') {
+            liveSwarm = {
+              ...liveSwarm,
+              qaChecks: Array.isArray(payload.checks) ? payload.checks : liveSwarm.qaChecks,
+              critiquePassCount: payload.passCount || liveSwarm.critiquePassCount
+            };
+          } else if (evtName === 'checkpoint') {
+            liveSwarm = { ...liveSwarm, checkpoint: payload };
+            persistCheckpoint(payload);
+          } else if (evtName === 'swarm_complete') {
+            completedPayload = payload;
+            liveSwarm = {
+              ...liveSwarm,
+              artifactCode: payload.artifactCode || liveSwarm.artifactCode,
+              architectureMarkdown: payload.architectureMarkdown || liveSwarm.architectureMarkdown,
+              qaChecks: Array.isArray(payload.qaChecks) ? payload.qaChecks : liveSwarm.qaChecks,
+              tokenUsage: payload.tokenUsage || liveSwarm.tokenUsage,
+              elapsedMs: payload.elapsedMs,
+              status: 'completed'
+            };
+          } else if (evtName === 'error') {
+            liveSwarm = { ...liveSwarm, status: payload.stopped ? 'stopped' : 'error', errorMessage: payload.error };
+            setSwarmState({ ...liveSwarm });
+            if (!payload.stopped) throw new Error(payload.error || 'Swarm error');
+          }
+          setSwarmState({ ...liveSwarm });
+        }
+        if (done) break;
+      }
+
+      if (!isResume) {
+        await recordSwarmDailyUsage(currentUser?.uid);
+        await refreshSwarmQuota().catch(() => {});
+      }
+
+      const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
+      setQueryTime(elapsed);
+      const aiMsg = {
+        id: targetAssistantId,
+        role: 'assistant',
+        content: completedPayload?.summary || 'Swarm execution completed. Open the Live Swarm Sandbox to preview, inspect code, or download.',
+        timestamp: Date.now(),
+        model: `Zulora Swarm · ${liveSwarm.squadSize} Agents`,
+        provider: 'Zulora Swarm',
+        queryTime: elapsed,
+        swarmRun: liveSwarm
+      };
+      const finalMessages = [...baseMessages.filter(m => m.id !== targetAssistantId), aiMsg];
+      setMessages(finalMessages);
+      if (currentUser?.uid) {
+        await firestoreService.saveChatSession(currentUser.uid, targetSessionId, { id: targetSessionId, title: targetSessionTitle, messages: finalMessages, updatedAt: Date.now(), model: modelPreference, modelPreference, pending: false, generationState: 'complete' }).catch(console.warn);
+      }
+      onUpdateSession?.({ id: targetSessionId, title: targetSessionTitle, messages: finalMessages, updatedAt: Date.now(), model: modelPreference, modelPreference, pending: false, generationState: 'complete' });
+    } catch (swarmErr) {
+      const stoppedByUser = swarmErr?.name === 'AbortError' || controller.signal.aborted;
+      const fallbackCheckpoint = liveSwarm.checkpoint || {
+        runId: liveSwarm.runId,
+        step: streamedCodeBuf ? 'phase2_partial' : liveSwarm.architectureMarkdown ? 'phase1_planned' : 'init',
+        prompt: promptText,
+        domain: liveSwarm.domain,
+        blueprint: liveSwarm.architectureMarkdown,
+        researchSummary: '',
+        searches: liveSwarm.searches,
+        artifactCode: streamedCodeBuf,
+        qaChecks: liveSwarm.qaChecks,
+        critiquePassCount: liveSwarm.critiquePassCount,
+        completedAgents: liveSwarm.agents.filter(a => a.status === 'done').map(a => a.id),
+        tokenUsage: liveSwarm.tokenUsage,
+        updatedAt: Date.now()
+      };
+      persistCheckpoint(fallbackCheckpoint);
+      liveSwarm = {
+        ...liveSwarm,
+        artifactCode: streamedCodeBuf,
+        checkpoint: fallbackCheckpoint,
+        status: stoppedByUser ? 'stopped' : 'error',
+        errorMessage: stoppedByUser
+          ? 'Swarm paused cleanly. Your partial build & checkpoint were saved—click Resume From Checkpoint to continue.'
+          : (swarmErr?.message || 'Swarm interrupted cleanly. Click Resume From Checkpoint to continue from where it stopped.')
+      };
+      setSwarmState({ ...liveSwarm });
+      const pausedMsg = {
+        id: targetAssistantId,
+        role: 'assistant',
+        content: `### Zulora Swarm Paused — Checkpoint Saved\n\n${liveSwarm.errorMessage}\n\nClick **Open Live Swarm Sandbox** below and choose **Resume From Checkpoint** to finish without restarting from scratch.`,
+        timestamp: Date.now(),
+        model: `Zulora Swarm · Checkpoint`,
+        provider: 'Zulora Swarm',
+        swarmRun: liveSwarm
+      };
+      setMessages([...baseMessages.filter(m => m.id !== targetAssistantId), pausedMsg]);
+    }
+  }, [currentUser, enableWebSearch, isPro, modelPreference, onUpdateSession, refreshSwarmQuota, setIsPricingModalOpen, userProfile]);
+
   useEffect(() => {
     refreshSwarmQuota().catch(() => {});
   }, [refreshSwarmQuota]);
@@ -1853,178 +2098,16 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       }
 
       if (swarmMode && !videoEditRequest) {
-        const effectiveIsPro = Boolean(isPro || userProfile?.isPro || /pro|ultra/i.test(String(userProfile?.planTier || userProfile?.tier || '')));
-        const qCheck = await checkSwarmDailyQuota(currentUser?.uid, userProfile?.planTier || 'free', effectiveIsPro);
-        setSwarmQuota(qCheck);
-        if (!qCheck.allowed && !effectiveIsPro) {
-          const quotaMsg = {
-            id: assistantId,
-            role: 'assistant',
-            content: buildSwarmQuotaMessage(qCheck),
-            timestamp: Date.now(),
-            model: 'Zulora Swarm · Quota',
-            provider: 'Zulora Swarm'
-          };
-          const quotaMessages = [...newMessages.filter(m => m.id !== assistantId), quotaMsg];
-          if (isRequestCurrent()) setMessages(quotaMessages);
-          setIsPricingModalOpen(true);
-          return;
-        }
-
-        const initialSquad = (effectiveIsPro ? SWARM_AGENT_ROSTER : SWARM_AGENT_ROSTER.filter(a => !a.proOnly))
-          .map(a => ({ ...a, status: 'queued', note: '' }));
-        let liveSwarm = {
-          runId: `swarm_${Date.now()}`,
-          prompt: basePrompt,
-          domain: 'app',
-          tier: effectiveIsPro ? 'pro' : 'free',
-          squadSize: initialSquad.length,
-          agents: initialSquad,
-          feed: [],
-          searches: [],
-          artifactCode: '',
-          architectureMarkdown: '',
-          qaChecks: [],
-          critiquePassCount: 0,
-          tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-          status: 'running'
-        };
-        setSwarmState({ ...liveSwarm });
-        setSwarmDrawerOpen(true);
-        pushThinkingStep(`Deploying ${initialSquad.length}-Agent Autonomous Swarm squad...`, 'running');
-
-        const idToken = currentUser?.getIdToken ? await currentUser.getIdToken().catch(() => '') : '';
-        const swarmResp = await fetch('/api/swarm/execute', {
-          method: 'POST',
-          signal: generationController.signal,
-          headers: {
-            'Content-Type': 'application/json',
-            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
-          },
-          body: JSON.stringify({
-            prompt: fullPrompt,
-            enableWebSearch: Boolean(enableWebSearch),
-            planTier: effectiveIsPro ? 'pro' : (userProfile?.planTier || 'free')
-          })
+        await executeSwarmPipeline({
+          promptText: fullPrompt,
+          checkpointData: null,
+          controller: generationController,
+          targetAssistantId: assistantId,
+          targetSessionId: sessionId,
+          targetSessionTitle: sessionTitle,
+          baseMessages: newMessages,
+          stepPushFn: pushThinkingStep
         });
-
-        const contentType = swarmResp.headers.get('content-type') || '';
-        if (!swarmResp.ok || !contentType.includes('text/event-stream') || !swarmResp.body) {
-          const errRaw = await swarmResp.text().catch(() => '');
-          let errJson = null;
-          try { errJson = errRaw ? JSON.parse(errRaw) : null; } catch { errJson = null; }
-          if (errJson?.swarmLimitReached) {
-            setIsPricingModalOpen(true);
-          }
-          throw new Error(errJson?.error || `Swarm failed (HTTP ${swarmResp.status})`);
-        }
-
-        const reader = swarmResp.body.getReader();
-        const decoder = new TextDecoder();
-        let sseBuf = '';
-        let completedPayload = null;
-        let streamedCodeBuf = '';
-
-        while (true) {
-          const { value, done } = await reader.read();
-          sseBuf += decoder.decode(value || new Uint8Array(), { stream: !done });
-          const frames = sseBuf.split('\n\n');
-          sseBuf = frames.pop() || '';
-          for (const frame of frames) {
-            const eventMatch = frame.match(/^event:\s*([^\r\n]+)/m);
-            const dataLines = frame.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim());
-            if (!eventMatch || !dataLines.length) continue;
-            const evtName = eventMatch[1].trim();
-            let payload = null;
-            try { payload = JSON.parse(dataLines.join('\n')); } catch { continue; }
-
-            if (evtName === 'swarm_init') {
-              liveSwarm = {
-                ...liveSwarm,
-                runId: payload.runId || liveSwarm.runId,
-                domain: payload.domain || liveSwarm.domain,
-                tier: payload.tier || liveSwarm.tier,
-                squadSize: payload.squadSize || liveSwarm.squadSize,
-                agents: Array.isArray(payload.agents) ? payload.agents : liveSwarm.agents
-              };
-            } else if (evtName === 'agent_status') {
-              liveSwarm = {
-                ...liveSwarm,
-                agents: liveSwarm.agents.map(a =>
-                  a.id === payload.agentId ? { ...a, status: payload.status, note: payload.note || a.note } : a
-                )
-              };
-              if (payload.status === 'running') {
-                pushThinkingStep(`${payload.name}: ${payload.note || 'Working...'}`, 'running');
-              }
-            } else if (evtName === 'search_event') {
-              liveSwarm = { ...liveSwarm, searches: [...liveSwarm.searches, payload] };
-            } else if (evtName === 'blackboard_update') {
-              liveSwarm = {
-                ...liveSwarm,
-                feed: [...liveSwarm.feed, payload],
-                ...(payload.section === 'strategyPlan' ? { architectureMarkdown: payload.content } : {})
-              };
-            } else if (evtName === 'code_chunk') {
-              if (payload.refinementPass && payload.refinementPass > liveSwarm.critiquePassCount) {
-                streamedCodeBuf = '';
-              }
-              streamedCodeBuf += payload.delta || '';
-              liveSwarm = {
-                ...liveSwarm,
-                critiquePassCount: payload.refinementPass || liveSwarm.critiquePassCount,
-                artifactCode: streamedCodeBuf
-              };
-            } else if (evtName === 'qa_report') {
-              liveSwarm = {
-                ...liveSwarm,
-                qaChecks: Array.isArray(payload.checks) ? payload.checks : liveSwarm.qaChecks,
-                critiquePassCount: payload.passCount || liveSwarm.critiquePassCount
-              };
-            } else if (evtName === 'swarm_complete') {
-              completedPayload = payload;
-              liveSwarm = {
-                ...liveSwarm,
-                artifactCode: payload.artifactCode || liveSwarm.artifactCode,
-                architectureMarkdown: payload.architectureMarkdown || liveSwarm.architectureMarkdown,
-                qaChecks: Array.isArray(payload.qaChecks) ? payload.qaChecks : liveSwarm.qaChecks,
-                tokenUsage: payload.tokenUsage || liveSwarm.tokenUsage,
-                elapsedMs: payload.elapsedMs,
-                status: 'completed'
-              };
-            } else if (evtName === 'error') {
-              liveSwarm = { ...liveSwarm, status: payload.stopped ? 'stopped' : 'error', errorMessage: payload.error };
-              setSwarmState({ ...liveSwarm });
-              if (!payload.stopped) throw new Error(payload.error || 'Swarm error');
-            }
-            setSwarmState({ ...liveSwarm });
-          }
-          if (done) break;
-        }
-
-        await recordSwarmDailyUsage(currentUser?.uid);
-        await refreshSwarmQuota().catch(() => {});
-
-        const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-        setQueryTime(elapsed);
-        const aiMsg = {
-          id: assistantId,
-          role: 'assistant',
-          content: completedPayload?.summary || 'Swarm execution completed. Open the Live Swarm Sandbox to preview, inspect code, or download.',
-          timestamp: Date.now(),
-          model: `Zulora Swarm · ${liveSwarm.squadSize} Agents`,
-          provider: 'Zulora Swarm',
-          queryTime: elapsed,
-          swarmRun: liveSwarm,
-          thinkingSteps: shouldShowThinkingBox ? [...thinkingSteps.map(s => ({ ...s, status: 'done' }))] : undefined
-        };
-        const finalMessages = [...newMessages.filter(m => m.id !== assistantId), aiMsg];
-        logMessage(aiMsg);
-        if (isRequestCurrent()) setMessages(finalMessages);
-        if (currentUser?.uid) {
-          await firestoreService.saveChatSession(currentUser.uid, sessionId, { id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), model: modelPreference, modelPreference, pending: false, generationState: 'complete' }).catch(console.warn);
-        }
-        if (isRequestCurrent()) onUpdateSession?.({ id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), model: modelPreference, modelPreference, pending: false, generationState: 'complete' });
         return;
       }
 
@@ -2376,7 +2459,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       }
       sendingRef.current = false;
     }
-  }, [inputPrompt, loading, messages, modelPreference, enableWebSearch, swarmMode, refreshSwarmQuota, attachments, currentUser, activeSession, buildContextMessages, getAttachmentDataUrl, isPro, userProfile, recordUsage, setIsUsageModalOpen, setIsPricingModalOpen, onUpdateSession]);
+  }, [inputPrompt, loading, messages, modelPreference, enableWebSearch, swarmMode, executeSwarmPipeline, refreshSwarmQuota, attachments, currentUser, activeSession, buildContextMessages, getAttachmentDataUrl, isPro, userProfile, recordUsage, setIsUsageModalOpen, setIsPricingModalOpen, onUpdateSession]);
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -2550,6 +2633,30 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         onStopSwarm={() => {
           stopGeneration();
           setSwarmState(prev => (prev && prev.status === 'running' ? { ...prev, status: 'stopped' } : prev));
+        }}
+        onResumeFromCheckpoint={async stateToResume => {
+          if (!stateToResume?.checkpoint || loading) return;
+          const resumeController = new AbortController();
+          activeGenerationControllerRef.current = resumeController;
+          setLoading(true);
+          const sessionId = activeSession?.id || `chat_${Date.now()}`;
+          try {
+            await executeSwarmPipeline({
+              promptText: stateToResume.checkpoint.prompt || stateToResume.prompt,
+              checkpointData: stateToResume.checkpoint,
+              controller: resumeController,
+              targetAssistantId: `swarm_resume_${Date.now()}`,
+              targetSessionId: sessionId,
+              targetSessionTitle: activeSession?.title || 'Swarm Build',
+              baseMessages: messages,
+              stepPushFn: null
+            });
+          } finally {
+            setLoading(false);
+            if (activeGenerationControllerRef.current === resumeController) {
+              activeGenerationControllerRef.current = null;
+            }
+          }
         }}
       />
     </div>

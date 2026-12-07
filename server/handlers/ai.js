@@ -860,7 +860,7 @@ async function tryGemini(messages, options = {}) {
   }).slice(0, options.strictAccount && !options.allowMultiAccountFailover ? 7 : 12);
   const model = options.model || GEMINI_FLASH_MODEL_ID;
   const isHeavy = parts.length > 0 || options.coding || options.flagship || model === 'gemini-4-hydrogen' || model === 'gemini-3.8-flash' || (Number(options.maxTokens) || 0) >= 20_000;
-  const firstTokenTimeoutMs = options.timeoutMs || (isHeavy ? 28_000 : 8_000);
+  const firstTokenTimeoutMs = options.timeoutMs || (model === 'gemini-4-hydrogen' ? 42_000 : isHeavy ? 32_000 : 8_000);
   const maxOutputTokens = options.maxTokens || (isHeavy ? CODE_GENERATION_MAX_TOKENS : 16_384);
 
   for (const { key, index } of keys) {
@@ -1312,6 +1312,12 @@ async function generateChat(body, streamOptions = {}) {
       ? (isHeavyTask || wantsWebSearch ? ['gemini', 'openrouter', 'groq'] : ['gemini', 'groq', 'openrouter'])
       : chooseChatOrder(preference);
 
+  const geminiTimeoutMs = geminiModel === 'gemini-4-hydrogen'
+    ? 42_000
+    : (isHeavyTask || geminiModel === 'gemini-3.8-flash')
+      ? 32_000
+      : 10_000;
+
   const resolvedMaxTokens = body.guestDemo && !coding && !websiteBuild
     ? 8_192
     : Math.max(effortTokenBudget, isHeavyTask || geminiModel === 'gemini-3.8-flash' ? CODE_GENERATION_MAX_TOKENS : 32_768);
@@ -1329,6 +1335,8 @@ async function generateChat(body, streamOptions = {}) {
   for (let providerIdx = 0; providerIdx < order.length; providerIdx += 1) {
     const provider = order[providerIdx];
     const isFallbackProvider = providerIdx > 0 && strictModel;
+    // Never switch away from the user's selected model mid-response if tokens have already streamed
+    if (providerIdx > 0 && streamOptions.streamState?.sent) break;
     try {
       const result = provider === 'gemini'
         ? await tryGeminiWithModelFallback(messages, {
@@ -1344,7 +1352,7 @@ async function generateChat(body, streamOptions = {}) {
             pinnedKeyIndex,
             strictAccount,
             allowMultiAccountFailover,
-            timeoutMs: isHeavyTask || geminiModel === 'gemini-3.8-flash' ? 24_000 : 12_000,
+            timeoutMs: geminiTimeoutMs,
             maxTokens: resolvedMaxTokens,
             ...streamOptions
           })

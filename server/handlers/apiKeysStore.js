@@ -699,7 +699,7 @@ async function runGroqGateway(ctx, onChunk) {
       try {
         const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
-          signal: AbortSignal.timeout(35_000),
+          signal: AbortSignal.timeout(18_000),
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${key}`
@@ -779,13 +779,14 @@ export async function runBackendModelForGateway(ctx, onChunk) {
   const candidates = apiKeyPool.candidates('gemini', { includeCooling: true });
   const stream = Boolean(onChunk);
 
+  const attemptTimeoutMs = ctx.spec?.proOnly ? 26_000 : 16_000;
   for (const backendModel of ctx.spec.backendModels) {
     for (const { key, index } of candidates) {
       const endpoint = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
       try {
         const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${backendModel}:${endpoint}`, {
           method: 'POST',
-          signal: AbortSignal.timeout(35_000),
+          signal: AbortSignal.timeout(attemptTimeoutMs),
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
           body: JSON.stringify({
             contents: ctx.contents,

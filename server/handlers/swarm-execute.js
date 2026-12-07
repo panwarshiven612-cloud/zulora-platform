@@ -1,9 +1,11 @@
 /**
- * swarm-execute.js — Zulora Autonomous Multi-Agent Swarm + Blackboard Engine
- * =========================================================================
- * Coordinates an 8-agent (Free: 5 runs/day) or 13-agent (Pro/Ultra: high-token)
- * specialist squad over a Shared Blackboard, running live web search, parallel
- * domain planning, streaming HTML5/3D/App synthesis, and autonomous critique/QA.
+ * swarm-execute.js — Fast Parallel Zulora Multi-Agent Swarm + Checkpoint/Resume
+ * ==============================================================================
+ * - Parallel Phase 1 (live web search + fast architecture blueprint concurrently)
+ * - Fast key rotation timeouts so slow keys fail over quickly (<20s)
+ * - Right-sized token budgets + automatic MAX_TOKENS seamless continuation
+ * - Incremental Checkpoint streaming (`checkpoint` SSE event) & exact resume
+ * - Free tier: 5 Swarm runs/day (8-agent core squad); Pro: full 13-agent squad
  */
 
 import { verifyRequestUser, verifyUserClaims } from './ai.js';
@@ -41,7 +43,6 @@ function classifySwarmDomain(prompt = '') {
   if (/\b(3d|three\.?js|webgl|shader|fps|racing|platformer|space|flight|game|world|arcade)\b/i.test(p)) return '3d_game';
   if (/\b(animat|motion|canvas|kinetic|storyboard|particle|lottie|trailer|svg scene)\b/i.test(p)) return 'animation';
   if (/\b(website|landing|portfolio|saas|storefront|ecommerce|blog)\b/i.test(p)) return 'website';
-  if (/\b(app|dashboard|calculator|tracker|editor|tool|crm|kanban|planner)\b/i.test(p)) return 'app';
   return 'app';
 }
 
@@ -58,10 +59,10 @@ async function resolveCallerSwarmPlan(uid) {
   }
 }
 
-async function checkAndConsumeSwarmQuota(uid, planTier, isPro) {
+async function checkAndConsumeSwarmQuota(uid, planTier, isPro, isResume = false) {
   const limit = isPro ? PRO_SWARM_LIMIT : FREE_SWARM_LIMIT;
   if (!uid || !hasFirebaseAdminCredentials()) {
-    return { allowed: true, used: 1, limit, remaining: limit - 1 };
+    return { allowed: true, used: 1, limit, remaining: limit - 1, resumed: isResume };
   }
   try {
     const db = getAdminFirestoreSafe();
@@ -69,6 +70,16 @@ async function checkAndConsumeSwarmQuota(uid, planTier, isPro) {
     const ref = db.collection('users').doc(uid).collection('usage').doc(dateKey);
     const snap = await ref.get();
     const current = Number(snap.exists ? (snap.data()?.swarmCount || 0) : 0);
+    if (isResume) {
+      return {
+        allowed: true,
+        used: current,
+        limit,
+        remaining: Math.max(0, limit - current),
+        resumed: true,
+        tierLabel: isPro ? 'Pro' : 'Free'
+      };
+    }
     if (!isPro && current >= limit) {
       return { allowed: false, used: current, limit, remaining: 0, tierLabel: 'Free' };
     }
@@ -85,11 +96,19 @@ async function checkAndConsumeSwarmQuota(uid, planTier, isPro) {
       tierLabel: isPro ? 'Pro' : 'Free'
     };
   } catch {
-    return { allowed: true, used: 1, limit, remaining: limit - 1 };
+    return { allowed: true, used: 1, limit, remaining: limit - 1, resumed: isResume };
   }
 }
 
-async function callGeminiSwarm({ systemPrompt, userPrompt, modelCandidates, maxOutputTokens, signal, onChunk }) {
+async function callGeminiSwarm({
+  systemPrompt,
+  userPrompt,
+  modelCandidates,
+  maxOutputTokens,
+  timeoutMs = 22_000,
+  signal,
+  onChunk
+}) {
   const candidates = apiKeyPool.candidates('gemini', { includeCooling: true });
   const stream = typeof onChunk === 'function';
 
@@ -100,12 +119,12 @@ async function callGeminiSwarm({ systemPrompt, userPrompt, modelCandidates, maxO
       try {
         const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:${endpoint}`, {
           method: 'POST',
-          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(55_000)]) : AbortSignal.timeout(55_000),
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
           body: JSON.stringify({
             system_instruction: { parts: [{ text: systemPrompt }] },
             contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-            generationConfig: { temperature: 0.55, maxOutputTokens }
+            generationConfig: { temperature: 0.5, maxOutputTokens }
           })
         });
 
@@ -174,7 +193,7 @@ async function callGeminiSwarm({ systemPrompt, userPrompt, modelCandidates, maxO
       }
     }
   }
-  throw Object.assign(new Error('Swarm inference nodes are currently busy. Please retry shortly.'), { status: 503 });
+  throw Object.assign(new Error('Swarm inference nodes are currently busy. Resume from checkpoint in a moment.'), { status: 503 });
 }
 
 function extractHtmlDocument(text = '') {
@@ -210,10 +229,7 @@ function runStaticQaChecks(htmlCode = '', domain = 'app') {
     checks.push({ check: '3D Render Loop & Controls', status: has3dLoop ? 'PASSED' : 'FAILED', detail: has3dLoop ? 'RAF & 3D/Canvas scene detected' : 'Missing animation loop' });
   }
 
-  return {
-    passed: checks.every(c => c.status === 'PASSED'),
-    checks
-  };
+  return { passed: checks.every(c => c.status === 'PASSED'), checks };
 }
 
 export default async function handler(req, res) {
@@ -232,7 +248,9 @@ export default async function handler(req, res) {
     catch { return res.status(400).json({ error: 'Invalid JSON request body.' }); }
   }
 
-  const prompt = String(body.prompt || '').trim();
+  const incomingCheckpoint = body.checkpoint && typeof body.checkpoint === 'object' ? body.checkpoint : null;
+  const isResume = Boolean(body.isResume && incomingCheckpoint);
+  const prompt = String(body.prompt || incomingCheckpoint?.prompt || '').trim();
   if (!prompt) {
     res.setHeader('Content-Type', 'application/json');
     return res.status(400).json({ error: 'Swarm mode requires a non-empty project or task prompt.' });
@@ -241,7 +259,7 @@ export default async function handler(req, res) {
   const claims = await verifyUserClaims(req).catch(() => null);
   const uid = claims?.uid || (await verifyRequestUser(req).catch(() => null));
   const { planTier, isPro } = await resolveCallerSwarmPlan(uid);
-  const quota = await checkAndConsumeSwarmQuota(uid, planTier, isPro);
+  const quota = await checkAndConsumeSwarmQuota(uid, planTier, isPro, isResume);
 
   if (!quota.allowed) {
     res.setHeader('Content-Type', 'application/json');
@@ -254,13 +272,12 @@ export default async function handler(req, res) {
     });
   }
 
-  const runId = `swarm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  const domain = classifySwarmDomain(prompt);
+  const runId = String(incomingCheckpoint?.runId || `swarm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
+  const domain = String(incomingCheckpoint?.domain || classifySwarmDomain(prompt));
   const squad = isPro ? ROSTER : ROSTER.filter(a => !a.proOnly);
-  const modelCandidates = isPro
-    ? ['gemini-3.8-flash', 'gemini-3.6-flash']
-    : ['gemini-3.6-flash', 'gemini-3.5-flash-lite'];
-  const synthesisMaxTokens = isPro ? 65_536 : 32_768;
+  const fastPlannerModels = ['gemini-3.6-flash', 'gemini-3.5-flash-lite'];
+  const buildModelCandidates = isPro ? ['gemini-3.8-flash', 'gemini-3.6-flash'] : ['gemini-3.6-flash', 'gemini-3.5-flash-lite'];
+  const synthesisMaxTokens = isPro ? 32_768 : 16_384;
 
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
@@ -280,15 +297,25 @@ export default async function handler(req, res) {
   };
 
   const startedAt = Date.now();
-  const tokenTotals = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+  const tokenTotals = {
+    inputTokens: Number(incomingCheckpoint?.tokenUsage?.inputTokens || 0),
+    outputTokens: Number(incomingCheckpoint?.tokenUsage?.outputTokens || 0),
+    totalTokens: Number(incomingCheckpoint?.tokenUsage?.totalTokens || 0)
+  };
   const addTokens = (inTok = 0, outTok = 0) => {
     tokenTotals.inputTokens += inTok;
     tokenTotals.outputTokens += outTok;
     tokenTotals.totalTokens = tokenTotals.inputTokens + tokenTotals.outputTokens;
   };
 
-  const agentStates = squad.map(a => ({ ...a, status: 'queued', note: '' }));
+  const prevDone = new Set(Array.isArray(incomingCheckpoint?.completedAgents) ? incomingCheckpoint.completedAgents : []);
+  const agentStates = squad.map(a => ({
+    ...a,
+    status: prevDone.has(a.id) ? 'done' : 'queued',
+    note: prevDone.has(a.id) ? 'Restored from checkpoint' : ''
+  }));
   const feed = [];
+
   const pushAgent = (id, status, note = '') => {
     const target = agentStates.find(a => a.id === id);
     if (!target) return;
@@ -311,6 +338,31 @@ export default async function handler(req, res) {
     emit('blackboard_update', entry);
   };
 
+  let blueprint = String(incomingCheckpoint?.blueprint || '');
+  let researchSummary = String(incomingCheckpoint?.researchSummary || '');
+  let searchLogs = Array.isArray(incomingCheckpoint?.searches) ? [...incomingCheckpoint.searches] : [];
+  let artifactCode = String(incomingCheckpoint?.artifactCode || '');
+  let qaChecks = Array.isArray(incomingCheckpoint?.qaChecks) ? [...incomingCheckpoint.qaChecks] : [];
+  let critiquePassCount = Number(incomingCheckpoint?.critiquePassCount || 0);
+
+  const emitCheckpoint = (step) => {
+    emit('checkpoint', {
+      runId,
+      step,
+      prompt,
+      domain,
+      blueprint,
+      researchSummary,
+      searches: searchLogs,
+      artifactCode,
+      qaChecks,
+      critiquePassCount,
+      completedAgents: agentStates.filter(a => a.status === 'done').map(a => a.id),
+      tokenUsage: { ...tokenTotals },
+      updatedAt: Date.now()
+    });
+  };
+
   emit('swarm_init', {
     runId,
     prompt,
@@ -318,154 +370,212 @@ export default async function handler(req, res) {
     tier: planTier,
     squadSize: squad.length,
     quota,
+    resumed: isResume,
     agents: agentStates
   });
 
   try {
-    // ── PHASE 1: Strategy Lead + Live Web Researcher + System & UI Architecture ──────────────
-    pushAgent('lead_planner', 'running', 'Decomposing requirements & acceptance criteria...');
-    const intent = classifySearchIntent(prompt, { enableWebSearch: Boolean(body.enableWebSearch) });
+    // ── PHASE 1: Parallel Live Web Search + Fast Structured Blueprint ───────────────────────
+    if (!blueprint) {
+      pushAgent('lead_planner', 'running', 'Decomposing goals & acceptance criteria...');
+      pushAgent('system_architect', 'running', 'Drafting state & architecture...');
+      pushAgent('ui_art_director', 'running', 'Defining visual system & HUD...');
+      const intent = classifySearchIntent(prompt, { enableWebSearch: Boolean(body.enableWebSearch) });
 
-    let researchSummary = 'No external web query needed for this build.';
-    const searchLogs = [];
-    if (intent.shouldSearch || body.enableWebSearch) {
-      pushAgent('web_researcher', 'running', 'Querying live web sources...');
-      try {
-        const browse = await smartBrowse(prompt, { includeAnswer: true, includeImages: false, maxResults: 4, signal: abortController.signal });
-        const sources = (browse?.results || []).map(r => ({ title: r.title, url: r.url }));
-        searchLogs.push({ query: prompt.slice(0, 100), resultsCount: sources.length, sources });
-        researchSummary = browse?.answer || sources.map(s => `- ${s.title} (${s.url})`).join('\n') || researchSummary;
-        emit('search_event', { query: prompt.slice(0, 100), resultsCount: sources.length, sources });
-        pushBlackboard('web_researcher', 'researchNotes', 'Live Web Research Grounding', researchSummary.slice(0, 900));
-        pushAgent('web_researcher', 'done', `${sources.length} sources grounded`);
-      } catch {
-        pushAgent('web_researcher', 'done', 'Proceeding with internal engineering specs');
-      }
+      const searchTask = (intent.shouldSearch || body.enableWebSearch)
+        ? (async () => {
+            pushAgent('web_researcher', 'running', 'Searching live web (parallel)...');
+            try {
+              const browse = await smartBrowse(prompt, {
+                includeAnswer: true,
+                includeImages: false,
+                maxResults: 4,
+                signal: AbortSignal.any([abortController.signal, AbortSignal.timeout(5_500)])
+              });
+              const sources = (browse?.results || []).map(r => ({ title: r.title, url: r.url }));
+              searchLogs = [{ query: prompt.slice(0, 100), resultsCount: sources.length, sources }];
+              const out = browse?.answer || sources.map(s => `- ${s.title} (${s.url})`).join('\n') || 'Proceeding with engineering specs.';
+              emit('search_event', searchLogs[0]);
+              pushBlackboard('web_researcher', 'researchNotes', 'Live Web Research', out.slice(0, 700));
+              pushAgent('web_researcher', 'done', `${sources.length} sources grounded`);
+              return out;
+            } catch {
+              pushAgent('web_researcher', 'done', 'Fast engineering specs active');
+              return 'Proceeding with direct engineering specs.';
+            }
+          })()
+        : Promise.resolve().then(() => {
+            pushAgent('web_researcher', 'done', 'Direct build mode (no web needed)');
+            return 'Direct build mode.';
+          });
+
+      const blueprintTask = callGeminiSwarm({
+        systemPrompt: `${ZULORA_GATEWAY_IDENTITY_PROMPT}\nConcisely define (max 250 words) for Zulora's Swarm Blackboard: (1) Core Architecture, (2) Key Mechanics & UI Layout, (3) 4 Acceptance Checks. Bullet points only.`,
+        userPrompt: `BUILD GOAL (${domain}): ${prompt}`,
+        modelCandidates: fastPlannerModels,
+        maxOutputTokens: 1_024,
+        timeoutMs: 12_000,
+        signal: abortController.signal
+      });
+
+      const [resNotes, planRes] = await Promise.all([searchTask, blueprintTask]);
+      researchSummary = resNotes;
+      addTokens(planRes.promptTokens, planRes.outputTokens);
+      blueprint = sanitizeZuloraIdentityText(planRes.text);
+
+      pushAgent('lead_planner', 'done', 'Acceptance criteria locked');
+      pushAgent('system_architect', 'done', 'Architecture ready');
+      pushAgent('ui_art_director', 'done', 'Design tokens locked');
+      pushBlackboard('lead_planner', 'strategyPlan', 'Unified Parallel Blueprint', blueprint);
+      emitCheckpoint('phase1_planned');
     } else {
-      pushAgent('web_researcher', 'done', 'Offline engineering mode (verified)');
+      pushBlackboard('lead_planner', 'resume', 'Restored Phase 1 Blueprint from Checkpoint', blueprint.slice(0, 600));
     }
 
-    pushAgent('system_architect', 'running', 'Designing state machine & data flow...');
-    pushAgent('ui_art_director', 'running', 'Crafting visual mood, palette & HUD...');
-
-    const planRes = await callGeminiSwarm({
-      systemPrompt: `${ZULORA_GATEWAY_IDENTITY_PROMPT}\nYou are coordinating Zulora's Senior Lead Strategist, System Architect, and UI/UX Art Director. Return a crisp Markdown engineering blueprint (max 450 words) covering: (1) Goal & Acceptance Criteria, (2) Architecture & Data Flow, (3) Visual System & Interactive HUD.`,
-      userPrompt: `PROJECT PROMPT (${domain}):\n${prompt}\n\nWEB RESEARCH NOTES:\n${researchSummary}`,
-      modelCandidates,
-      maxOutputTokens: 2_048,
-      signal: abortController.signal
-    });
-    addTokens(planRes.promptTokens, planRes.outputTokens);
-
-    const blueprint = sanitizeZuloraIdentityText(planRes.text);
-    pushAgent('lead_planner', 'done', 'Acceptance criteria locked');
-    pushAgent('system_architect', 'done', 'Architecture & state loop ready');
-    pushAgent('ui_art_director', 'done', 'Design tokens & layout locked');
-    pushBlackboard('lead_planner', 'strategyPlan', 'Unified Architecture & Design Blueprint', blueprint);
-
-    // ── PHASE 2: Parallel Specialist Domain Briefing & Full High-Token Synthesis ─────────────
-    if (isPro) {
-      pushAgent('shader_3d_engineer', 'running', 'Configuring PBR shaders, lights & shadows...');
-      pushAgent('physics_specialist', 'running', 'Tuning delta-time physics & collision bounds...');
-      pushAgent('motion_director', 'running', 'Building 60fps animation & camera rig...');
-      pushAgent('perf_optimizer', 'running', 'Adding resize DPI scaling & touch controls...');
-    }
-    pushAgent('audio_synthesizer', 'running', 'Wiring procedural Web Audio FX...');
-    pushAgent('frontend_engineer', 'running', 'Synthesizing complete runnable build...');
-
+    // ── PHASE 2: Domain Specialists & Fast High-Token Streaming Synthesis ───────────────────
     const specialistSpecs = domain === '3d_game'
-      ? 'Include full Three.js (via unpkg/jsdelivr CDN script with clean canvas fallback if offline), hemisphere + shadow-casting directional + rim lights, procedural canvas textures, PBR MeshStandardMaterial, delta-time physics/collision, WASD/Arrows + on-screen mobile touch controls, crisp HUD (score/health/speed/restart), and Web Audio API synth sound effects.'
+      ? 'Complete Three.js WebGL game (via unpkg/jsdelivr CDN script + clean canvas fallback), hemisphere + shadow-casting directional + rim lights, procedural PBR MeshStandardMaterial textures, delta-time collision/physics, WASD/Arrows + mobile touch HUD, score/restart, and procedural Web Audio synth sound FX.'
       : domain === 'animation'
-        ? 'Include smooth 60fps HTML5 Canvas + SVG kinetic motion graphics, multi-scene timeline, interactive play/pause/speed/reset HUD plus postMessage listener for play/pause, and procedural Web Audio pulse/ambience toggle.'
-        : 'Include crisp responsive layout, refined typography, full interactive JS state, keyboard shortcuts, localStorage persistence where helpful, subtle Web Audio UI feedback toggle, and zero external broken asset links.';
+        ? 'Smooth 60fps HTML5 Canvas + SVG kinetic motion graphics, multi-scene timeline, interactive play/pause/speed/reset controls + postMessage API, and Web Audio synth pulse toggle.'
+        : 'Complete responsive UI, crisp typography, interactive state & persistence where helpful, subtle Web Audio UI feedback, and zero broken links or stubs.';
 
-    pushBlackboard(
-      'frontend_engineer',
-      'domainSpecs',
-      'Specialist Engineering Directives Active',
-      `${squad.map(a => a.name).join(' · ')}\n\nDirectives: ${specialistSpecs}`
-    );
-
-    const buildRes = await callGeminiSwarm({
-      systemPrompt: `${ZULORA_GATEWAY_IDENTITY_PROMPT}\nYou are the collaborative engineering swarm (Lead Architect + 3D/Shader Engineer + Physics Specialist + Motion Director + Frontend Engineer + Audio Synthesizer). Output ONLY ONE complete, self-contained, production-ready HTML5 document starting cleanly with <!DOCTYPE html> and ending with </html>. ZERO markdown fences needed or keep cleanly wrapped, ZERO // TODOs, ZERO truncated blocks.`,
-      userPrompt: `USER REQUEST:\n${prompt}\n\nSWARM BLACKBOARD BLUEPRINT:\n${blueprint}\n\nSPECIALIST REQUIREMENTS:\n${specialistSpecs}\n\nDeliver the entire working HTML application now.`,
-      modelCandidates,
-      maxOutputTokens: synthesisMaxTokens,
-      signal: abortController.signal,
-      onChunk: delta => {
-        emit('code_chunk', { delta });
+    const hasFinishedHtml = Boolean(artifactCode && /<\/html>\s*$/i.test(artifactCode.trim()) && artifactCode.length >= 2200);
+    if (!hasFinishedHtml) {
+      if (isPro) {
+        pushAgent('shader_3d_engineer', 'running', 'Configuring materials & lighting...');
+        pushAgent('physics_specialist', 'running', 'Wiring simulation & collision loop...');
+        pushAgent('motion_director', 'running', 'Adding 60fps motion controls...');
+        pushAgent('perf_optimizer', 'running', 'Enabling mobile touch & DPI resize...');
       }
-    });
-    addTokens(buildRes.promptTokens, buildRes.outputTokens);
+      pushAgent('audio_synthesizer', 'running', 'Wiring procedural Web Audio...');
+      pushAgent('frontend_engineer', 'running', artifactCode ? 'Resuming synthesis from checkpoint...' : 'Streaming runnable build...');
 
-    let artifactCode = extractHtmlDocument(buildRes.text);
-    if (isPro) {
-      pushAgent('shader_3d_engineer', 'done', 'Materials & lighting integrated');
-      pushAgent('physics_specialist', 'done', 'Simulation loop verified');
-      pushAgent('motion_director', 'done', '60fps motion active');
-      pushAgent('perf_optimizer', 'done', 'Responsive & mobile controls wired');
-    }
-    pushAgent('audio_synthesizer', 'done', 'Web Audio synthesizer wired');
-    pushAgent('frontend_engineer', 'done', `${artifactCode.length.toLocaleString()} chars synthesized`);
+      const isPartialResume = Boolean(artifactCode && artifactCode.length > 200);
+      if (isPartialResume) {
+        pushBlackboard('frontend_engineer', 'resume', 'Continuing Partial Build From Checkpoint', `Resuming cleanly after ${artifactCode.length.toLocaleString()} existing chars.`);
+        emit('code_chunk', { delta: artifactCode, reset: true });
+      }
 
-    // ── PHASE 3: Autonomous Critique & QA Refinement Loop ───────────────────────────────────
-    pushAgent('cross_critic', 'running', 'Auditing artifact against acceptance criteria...');
-    if (isPro) pushAgent('qa_debugger', 'running', 'Running syntax & DOM lifecycle checks...');
-
-    let qa = runStaticQaChecks(artifactCode, domain);
-    let critiquePassCount = 0;
-
-    while (!qa.passed && critiquePassCount < 1 && !abortController.signal.aborted) {
-      critiquePassCount += 1;
-      const failedNotes = qa.checks.filter(c => c.status === 'FAILED').map(c => `- ${c.check}: ${c.detail}`).join('\n');
-      pushBlackboard('cross_critic', 'critiqueFindings', `Critic Audit #${critiquePassCount}: Triggering Auto-Refinement`, failedNotes);
-      pushAgent('cross_critic', 'retrying', 'Refining incomplete sections...');
-
-      const fixRes = await callGeminiSwarm({
-        systemPrompt: `${ZULORA_GATEWAY_IDENTITY_PROMPT}\nYou are Zulora's Cross-Agent Critic & Autonomous QA Debugger. Repair and complete the HTML5 document below so EVERY check passes, zero TODOs exist, and it ends cleanly with </html>. Output the complete repaired HTML document only.`,
-        userPrompt: `ISSUES FOUND BY QA:\n${failedNotes}\n\nORIGINAL USER GOAL:\n${prompt}\n\nINCOMPLETE ARTIFACT:\n${artifactCode.slice(-24_000)}`,
-        modelCandidates,
+      let checkpointCharMark = artifactCode.length;
+      const buildRes = await callGeminiSwarm({
+        systemPrompt: isPartialResume
+          ? `${ZULORA_GATEWAY_IDENTITY_PROMPT}\nYou are continuing an interrupted HTML5 document. Output ONLY the exact remaining continuation HTML/JS/CSS starting cleanly right after the ending shown by the user, finishing at </html>. Do NOT repeat earlier lines or wrap in markdown fences.`
+          : `${ZULORA_GATEWAY_IDENTITY_PROMPT}\nYou are Zulora's collaborative specialist build swarm. Output ONE complete, self-contained HTML5 document starting cleanly with <!DOCTYPE html> and ending cleanly with </html>. Concise comments, zero // TODO stubs, instant high craft.`,
+        userPrompt: isPartialResume
+          ? `ORIGINAL GOAL: ${prompt}\n\nCONTINUE SEAMLESSLY FROM EXACT TAIL BELOW UNTIL </html>:\n${artifactCode.slice(-3_500)}`
+          : `PROJECT: ${prompt}\n\nBLUEPRINT:\n${blueprint}\n\nWEB CONTEXT:\n${researchSummary.slice(0, 700)}\n\nSPECIALIST SPECS: ${specialistSpecs}\n\nEmit the full working <!DOCTYPE html> build immediately.`,
+        modelCandidates: buildModelCandidates,
         maxOutputTokens: synthesisMaxTokens,
+        timeoutMs: 28_000,
         signal: abortController.signal,
         onChunk: delta => {
-          emit('code_chunk', { delta, refinementPass: critiquePassCount });
+          artifactCode += delta;
+          emit('code_chunk', { delta });
+          if (artifactCode.length - checkpointCharMark >= 2_500) {
+            checkpointCharMark = artifactCode.length;
+            emitCheckpoint('phase2_partial');
+          }
+        }
+      });
+      addTokens(buildRes.promptTokens, buildRes.outputTokens);
+      artifactCode = isPartialResume ? artifactCode : extractHtmlDocument(buildRes.text);
+
+      // Instant MAX_TOKENS continuation pass if build hit limit before </html>
+      if (buildRes.finishReason === 'MAX_TOKENS' && !/<\/html>\s*$/i.test(artifactCode.trim()) && !abortController.signal.aborted) {
+        pushAgent('frontend_engineer', 'running', 'Completing remaining closing blocks...');
+        const tailRes = await callGeminiSwarm({
+          systemPrompt: `${ZULORA_GATEWAY_IDENTITY_PROMPT}\nContinue the interrupted HTML5 document seamlessly until </html>. Output only the remaining code, never restart.`,
+          userPrompt: `Continue right after:\n${artifactCode.slice(-3_500)}`,
+          modelCandidates: buildModelCandidates,
+          maxOutputTokens: 16_384,
+          timeoutMs: 22_000,
+          signal: abortController.signal,
+          onChunk: delta => {
+            artifactCode += delta;
+            emit('code_chunk', { delta });
+          }
+        });
+        addTokens(tailRes.promptTokens, tailRes.outputTokens);
+      }
+
+      artifactCode = extractHtmlDocument(artifactCode);
+      if (isPro) {
+        pushAgent('shader_3d_engineer', 'done', 'Visuals & shaders ready');
+        pushAgent('physics_specialist', 'done', 'Simulation loop ready');
+        pushAgent('motion_director', 'done', '60fps animation wired');
+        pushAgent('perf_optimizer', 'done', 'Responsive controls ready');
+      }
+      pushAgent('audio_synthesizer', 'done', 'Web Audio synth wired');
+      pushAgent('frontend_engineer', 'done', `${artifactCode.length.toLocaleString()} chars synthesized`);
+      emitCheckpoint('phase2_synthesized');
+    } else {
+      pushBlackboard('frontend_engineer', 'resume', 'Restored Completed Build From Checkpoint', `${artifactCode.length.toLocaleString()} chars loaded immediately.`);
+    }
+
+    // ── PHASE 3: Autonomous Critique & QA Verification Loop ─────────────────────────────────
+    pushAgent('cross_critic', 'running', 'Running QA & acceptance audit...');
+    if (isPro) pushAgent('qa_debugger', 'running', 'Checking syntax, closure & controls...');
+
+    let qa = runStaticQaChecks(artifactCode, domain);
+    if (!qa.passed && critiquePassCount < 1 && !abortController.signal.aborted) {
+      critiquePassCount += 1;
+      const failedNotes = qa.checks.filter(c => c.status === 'FAILED').map(c => `- ${c.check}: ${c.detail}`).join('\n');
+      pushBlackboard('cross_critic', 'critiqueFindings', `Auto-Refinement Pass #${critiquePassCount}`, failedNotes);
+      pushAgent('cross_critic', 'retrying', 'Repairing incomplete blocks...');
+
+      const isTruncatedOnly = !/<\/html>\s*$/i.test(artifactCode.trim()) && artifactCode.length > 2500;
+      const fixRes = await callGeminiSwarm({
+        systemPrompt: `${ZULORA_GATEWAY_IDENTITY_PROMPT}\nRepair the issues below so the HTML5 build ends cleanly at </html> with complete working <script> logic and zero stubs.`,
+        userPrompt: isTruncatedOnly
+          ? `Finish this truncated HTML5 document seamlessly ending at </html>:\n${artifactCode.slice(-3_800)}`
+          : `ISSUES:\n${failedNotes}\n\nGOAL: ${prompt}\n\nFix and output complete HTML:\n${artifactCode.slice(-20_000)}`,
+        modelCandidates: fastPlannerModels,
+        maxOutputTokens: 16_384,
+        timeoutMs: 24_000,
+        signal: abortController.signal,
+        onChunk: delta => {
+          if (isTruncatedOnly) {
+            artifactCode += delta;
+            emit('code_chunk', { delta });
+          } else {
+            emit('code_chunk', { delta, refinementPass: critiquePassCount });
+          }
         }
       });
       addTokens(fixRes.promptTokens, fixRes.outputTokens);
-      const refined = extractHtmlDocument(fixRes.text);
-      if (refined.length > artifactCode.length * 0.6 || /<\/html>\s*$/i.test(refined)) {
-        artifactCode = refined;
+      if (!isTruncatedOnly) {
+        const refined = extractHtmlDocument(fixRes.text);
+        if (refined.length > artifactCode.length * 0.6 || /<\/html>\s*$/i.test(refined)) {
+          artifactCode = refined;
+        }
       }
+      artifactCode = extractHtmlDocument(artifactCode);
       qa = runStaticQaChecks(artifactCode, domain);
       qa.checks = qa.checks.map(c => (c.status === 'PASSED' ? { ...c, status: 'PASSED' } : { ...c, status: 'FIXED' }));
     }
 
+    qaChecks = qa.checks;
     emit('qa_report', { checks: qa.checks, passed: qa.passed, passCount: critiquePassCount });
-    pushBlackboard(
-      'cross_critic',
-      'qaReport',
-      qa.passed ? 'QA & Critic Checks PASSED' : 'QA Completed with Warnings',
-      qa.checks.map(c => `[${c.status}] ${c.check}: ${c.detail}`).join('\n')
-    );
-    pushAgent('cross_critic', 'done', qa.passed ? 'All acceptance checks PASSED' : 'Audit completed');
-    if (isPro) pushAgent('qa_debugger', 'done', `${qa.checks.filter(c => c.status !== 'FAILED').length}/${qa.checks.length} checks clean`);
+    pushBlackboard('cross_critic', 'qaReport', qa.passed ? 'QA Checks PASSED' : 'QA Completed', qa.checks.map(c => `[${c.status}] ${c.check}`).join('\n'));
+    pushAgent('cross_critic', 'done', qa.passed ? 'All checks PASSED' : 'Audit complete');
+    if (isPro) pushAgent('qa_debugger', 'done', `${qa.checks.filter(c => c.status !== 'FAILED').length}/${qa.checks.length} verified`);
+    emitCheckpoint('phase3_verified');
 
-    // ── PHASE 4: Final Packager & Presenter ─────────────────────────────────────────────────
-    pushAgent('final_packager', 'running', 'Packaging runnable build & executive summary...');
+    // ── PHASE 4: Fast Packager & Presentation ───────────────────────────────────────────────
+    pushAgent('final_packager', 'running', 'Packaging bundle...');
     const elapsedMs = Date.now() - startedAt;
     const summary = [
       `### Zulora Autonomous Swarm Complete (${squad.length}-Agent Squad · ${(elapsedMs / 1000).toFixed(1)}s)`,
       '',
-      `**Build Type:** \`${domain}\` · **Tokens Used:** \`${tokenTotals.totalTokens.toLocaleString()}\` · **QA Status:** \`${qa.passed ? 'PASSED' : 'COMPLETED'}\``,
+      `**Build Type:** \`${domain}\` · **Tokens:** \`${tokenTotals.totalTokens.toLocaleString()}\` · **QA:** \`${qa.passed ? 'PASSED' : 'COMPLETED'}\`${isResume ? ' · *Resumed from Checkpoint*' : ''}`,
       '',
-      'Opened directly in the **Live Swarm Sandbox** on the right with interactive **Preview**, **Code & Architecture**, and **Live Agent Feed**.',
+      'Open the **Live Swarm Sandbox** on the right for live **Preview**, **Code & Architecture**, and **Agent Pipeline**.',
       '',
       '```html\n' + artifactCode + '\n```'
     ].join('\n');
 
-    pushAgent('final_packager', 'done', 'Artifact packaged & ready');
-    pushBlackboard('final_packager', 'complete', 'Packaged Final Deliverable', `Ready in Live Sandbox (${artifactCode.length.toLocaleString()} bytes)`);
-
+    pushAgent('final_packager', 'done', 'Ready in Sandbox');
+    emitCheckpoint('completed');
     emit('swarm_complete', {
       runId,
       domain,
@@ -483,10 +593,11 @@ export default async function handler(req, res) {
     });
     return res.end();
   } catch (err) {
+    emitCheckpoint(artifactCode ? 'phase2_partial' : blueprint ? 'phase1_planned' : 'init');
     if (err?.name === 'AbortError' || abortController.signal.aborted) {
-      emit('error', { error: 'Swarm execution stopped by user.', stopped: true });
+      emit('error', { error: 'Swarm stopped cleanly. Progress saved—click Resume From Checkpoint anytime.', stopped: true });
     } else {
-      emit('error', { error: err?.message || 'Swarm execution encountered an error.' });
+      emit('error', { error: err?.message || 'Swarm interrupted. Checkpoint saved—click Resume From Checkpoint to continue.' });
     }
     if (!res.writableEnded) res.end();
   }

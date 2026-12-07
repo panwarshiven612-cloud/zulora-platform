@@ -89,13 +89,15 @@ interface SwarmSandboxDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   onStopSwarm?: () => void;
+  onResumeFromCheckpoint?: (state: SwarmBlackboardState) => void;
 }
 
 export default function SwarmSandboxDrawer({
   state,
   isOpen,
   onClose,
-  onStopSwarm
+  onStopSwarm,
+  onResumeFromCheckpoint
 }: SwarmSandboxDrawerProps) {
   const [activeTab, setActiveTab] = useState<'feed' | 'code' | 'preview'>('feed');
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -111,6 +113,7 @@ export default function SwarmSandboxDrawer({
   const totalAgents = agents.length || 1;
   const progressPct = Math.round((doneCount / totalAgents) * 100);
   const hasPreviewableHtml = Boolean(state?.artifactCode && /<html|<body|<canvas|<div|<!doctype/i.test(state.artifactCode));
+  const canResume = Boolean((state?.status === 'stopped' || state?.status === 'error') && state?.checkpoint && onResumeFromCheckpoint);
 
   if (!isOpen || !state) return null;
 
@@ -198,6 +201,16 @@ export default function SwarmSandboxDrawer({
             >
               <StopCircle className="h-3.5 w-3.5" />
               Stop Swarm
+            </button>
+          )}
+          {canResume && (
+            <button
+              type="button"
+              onClick={() => onResumeFromCheckpoint?.(state)}
+              className="inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 px-3 py-1.5 text-[11px] font-bold text-white shadow-sm hover:brightness-110"
+            >
+              <Play className="h-3 w-3" />
+              Resume From Checkpoint
             </button>
           )}
           <button
@@ -300,6 +313,27 @@ export default function SwarmSandboxDrawer({
                 />
               </div>
             </div>
+
+            {canResume && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-300/80 bg-amber-50/90 px-4 py-3 text-xs dark:border-amber-800/60 dark:bg-amber-950/35">
+                <div>
+                  <div className="font-bold text-amber-900 dark:text-amber-200">
+                    Checkpoint Saved ({state.checkpoint?.step || 'paused'} · {(state.checkpoint?.artifactCode?.length || 0).toLocaleString()} code chars preserved)
+                  </div>
+                  <div className="text-[11px] text-amber-700 dark:text-amber-300">
+                    Resume directly from where execution paused without repeating completed agent steps.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onResumeFromCheckpoint?.(state)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-[11px] font-bold text-white shadow-xs hover:bg-sky-500"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  Resume From Checkpoint
+                </button>
+              </div>
+            )}
 
             {state.errorMessage && (
               <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">

@@ -41,6 +41,26 @@ export interface SwarmQaCheck {
   detail?: string;
 }
 
+export interface SwarmCheckpoint {
+  runId: string;
+  step: 'init' | 'phase1_planned' | 'phase2_partial' | 'phase2_synthesized' | 'phase3_verified' | 'completed';
+  prompt: string;
+  domain: string;
+  blueprint: string;
+  researchSummary: string;
+  searches: Array<{ query: string; resultsCount: number; sources: Array<{ title: string; url: string }> }>;
+  artifactCode: string;
+  qaChecks: SwarmQaCheck[];
+  critiquePassCount: number;
+  completedAgents: SwarmAgentId[];
+  tokenUsage: {
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+  };
+  updatedAt: number;
+}
+
 export interface SwarmBlackboardState {
   runId: string;
   prompt: string;
@@ -62,6 +82,7 @@ export interface SwarmBlackboardState {
   status: 'idle' | 'running' | 'completed' | 'stopped' | 'error';
   elapsedMs?: number;
   errorMessage?: string;
+  checkpoint?: SwarmCheckpoint;
 }
 
 export const SWARM_AGENT_ROSTER: Omit<SwarmAgentSpec, 'status'>[] = [

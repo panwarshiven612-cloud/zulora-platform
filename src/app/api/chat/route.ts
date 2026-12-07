@@ -164,7 +164,13 @@ async function streamFromGemini(
     allowMultiAccountFailover: options.allowMultiAccountFailover,
     includeCooling: true
   });
-  const timeoutMs = options.timeoutMs || (normalizedTargetModel === 'gemini-4-hydrogen' || normalizedTargetModel === 'gemini-3.8-flash' || inlineParts.length > 0 ? HIGH_EFFORT_TIMEOUT_MS : LATENCY_TIMEOUT_MS);
+  const timeoutMs = options.timeoutMs || (
+    normalizedTargetModel === 'gemini-4-hydrogen'
+      ? 42_000
+      : normalizedTargetModel === 'gemini-3.8-flash' || inlineParts.length > 0
+        ? 32_000
+        : LATENCY_TIMEOUT_MS
+  );
 
   for (const targetModel of candidateModels) {
     for (let keyIdx = 0; keyIdx < rotatedKeys.length; keyIdx += 1) {
@@ -741,8 +747,8 @@ export async function POST(req: Request) {
         return;
       }
 
-      // 2. Intelligent Failover Waterfall with Token Continuity
-      if (!streamed && !(strictAccount && !allowMultiAccountFailover)) {
+      // 2. Intelligent Failover Waterfall with Token Continuity (never switch provider mid-task if tokens already streamed)
+      if (!streamed && !stats.responseText && !(strictAccount && !allowMultiAccountFailover)) {
         if (!stats.responseText) {
           emit('thinking', { status: 'reconnecting', message: 'Switching to next healthy model cluster...' });
         }
