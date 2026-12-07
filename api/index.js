@@ -8,6 +8,7 @@ import mediaDownloadHandler from '../server/handlers/media-download.js';
 import notificationsSendHandler from '../server/handlers/notifications-send.js';
 import paymentUtrHandler from '../server/handlers/payments/utr.js';
 import searchHandler from '../server/handlers/search.js';
+import swarmExecuteHandler from '../server/handlers/swarm-execute.js';
 import telegramHandler from '../server/handlers/telegram.js';
 import videoHandler from '../server/handlers/video.js';
 import videoAnalyzeHandler from '../server/handlers/video-analyze.js';
@@ -30,6 +31,7 @@ const ROUTES = Object.freeze({
   'api-keys': apiKeysHandler,
   chat: aiHandler,
   search: searchHandler,
+  'swarm/execute': swarmExecuteHandler,
   'connector-model': connectorModelHandler,
   'google-connector': googleConnectorHandler,
   'google-oauth': googleOAuthHandler,

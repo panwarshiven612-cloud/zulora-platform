@@ -24,6 +24,7 @@ import { classifySearchIntent } from '../../../lib/search/searchClassifier';
 import { toGeminiInlineData } from '../../../services/aiModels';
 import { buildHydrogenQuotaMessage, checkHydrogenDailyQuota, recordHydrogenDailyUsage } from '../../../lib/ai/quota';
 import { isHydrogenModel } from '../../../lib/ai/models';
+import { sanitizeZuloraIdentityText } from '../../../../server/handlers/identity.js';
 
 // Dynamic effort-level token budget resolver scaling up to 65,536 tokens
 function resolveEffortTokenBudget(effortLevel: string, coding: boolean = false): number {
@@ -832,7 +833,7 @@ export async function POST(req: Request) {
       // Signal completion with accumulated response text and stats
       emit('done', {
         done: true,
-        text: stats.responseText || '',
+        text: sanitizeZuloraIdentityText(stats.responseText || ''),
         model: activeModel,
         provider: activeProvider,
         ...(searchSources.length ? { sources: searchSources } : {}),

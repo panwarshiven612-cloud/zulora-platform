@@ -12,6 +12,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { apiKeyPool } from './apiKeyPool.js';
 import { verifyRequestUser, verifyUserClaims } from './ai.js';
 import { FieldValue, getAdminFirestoreSafe, hasFirebaseAdminCredentials } from './firebaseAdmin.js';
+import { ZULORA_GATEWAY_IDENTITY_PROMPT, sanitizeZuloraIdentityText } from './identity.js';
 import { smartBrowse, formatBrowseContext } from '../../src/lib/search/webBrowserCore.js';
 import { webSearch } from '../../src/services/webSearch.js';
 
@@ -642,8 +643,13 @@ export async function executeGatewayChat({ rawKey, body }) {
     }
   }
 
+  const clientSystemPrompts = messages
+    .filter(m => m?.role === 'system' || m?.role === 'developer')
+    .map(m => extractMessageText(m.content))
+    .filter(Boolean);
   const sysMsg = [
-    ...messages.filter(m => m?.role === 'system' || m?.role === 'developer').map(m => extractMessageText(m.content)),
+    ZULORA_GATEWAY_IDENTITY_PROMPT,
+    ...clientSystemPrompts,
     webContextText ? `LIVE WEB EVIDENCE (cite inline cleanly):\n${webContextText}` : ''
   ].filter(Boolean).join('\n\n');
 
@@ -757,7 +763,7 @@ async function runGroqGateway(ctx, onChunk) {
         if (!completionTokens) {
           completionTokens = Math.max(1, Math.ceil(outputText.length / 4));
         }
-        return { text: outputText, promptTokens, completionTokens, totalTokens: promptTokens + completionTokens };
+        return { text: sanitizeZuloraIdentityText(outputText), promptTokens, completionTokens, totalTokens: promptTokens + completionTokens };
       } catch {
         apiKeyPool.failed('groq', index);
       }
@@ -849,7 +855,7 @@ export async function runBackendModelForGateway(ctx, onChunk) {
         if (!completionTokens) {
           completionTokens = Math.max(1, Math.ceil(outputText.length / 4));
         }
-        return { text: outputText, promptTokens, completionTokens, totalTokens: promptTokens + completionTokens };
+        return { text: sanitizeZuloraIdentityText(outputText), promptTokens, completionTokens, totalTokens: promptTokens + completionTokens };
       } catch {
         apiKeyPool.failed('gemini', index);
       }

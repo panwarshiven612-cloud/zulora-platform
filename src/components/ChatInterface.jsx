@@ -32,6 +32,7 @@ import {
   Bot,
   User,
   ExternalLink,
+  Layers,
   RefreshCw,
   Image as ImageIcon,
   X,
@@ -78,6 +79,9 @@ import ClarifyingOptionsCard, { detectClarifyingOptions } from './chat/Clarifyin
 import ThoughtProcess from './chat/ThoughtProcess';
 import ResponseProcess from './chat/ResponseProcess';
 import { getUserPersonalContext, saveUserConversationContext, indexUserFact } from '../lib/ai/memory';
+import SwarmSandboxDrawer from './SwarmSandboxDrawer';
+import { SWARM_AGENT_ROSTER } from '../lib/ai/swarm/types';
+import { checkSwarmDailyQuota, recordSwarmDailyUsage, buildSwarmQuotaMessage } from '../lib/ai/swarm/quota';
 import BuilderWorkspace from './builder/BuilderWorkspace';
 import FileDownloadCard from './chat/FileDownloadCard';
 import { detectRequestedExportFormats, generateExportArtifact } from '../lib/files/generator';
@@ -467,7 +471,7 @@ const TypingIndicator = () => (
 /* ============================================================
    MESSAGE BUBBLE
    ============================================================ */
-const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onReconnect, onSwitchModel, onOpenPricing, onSendOptionAnswer }) => {
+const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onOpenSwarmSandbox, onReconnect, onSwitchModel, onOpenPricing, onSendOptionAnswer }) => {
   const isUser = message.role === 'user';
   const timestamp = message.timestamp
     ? new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -593,6 +597,18 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
                 <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-emerald-600 text-white"><Check className="h-3.5 w-3.5" /></span>
                 <span className="text-xs font-bold">{String(message.connectorProvider || 'Workspace').replace(/^./, letter => letter.toUpperCase())} action completed successfully</span>
               </div>}
+              {message.swarmRun && onOpenSwarmSandbox && (
+                <div className="mt-3">
+                  <button
+                    type="button"
+                    onClick={() => onOpenSwarmSandbox(message.swarmRun)}
+                    className="inline-flex items-center gap-2 rounded-xl border border-sky-300 bg-sky-50/90 px-3.5 py-2 text-xs font-bold text-sky-700 shadow-xs transition hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
+                  >
+                    <Layers className="h-3.5 w-3.5 text-sky-500" />
+                    Open Live Swarm Sandbox ({message.swarmRun.squadSize || 8} Agents · {(message.swarmRun.tokenUsage?.totalTokens || 0).toLocaleString()} tok)
+                  </button>
+                </div>
+              )}
               {message.generatedVideoUrl && (
                 <div className="mt-3 space-y-2">
                   <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-black dark:border-slate-800 shadow-md">
@@ -835,6 +851,21 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   const [showMoreTools, setShowMoreTools] = useState(false);
   const [builderArtifact, setBuilderArtifact] = useState(null);
   const [exportArtifactsMap, setExportArtifactsMap] = useState(() => new Map());
+  const [swarmMode, setSwarmMode] = useState(false);
+  const [swarmDrawerOpen, setSwarmDrawerOpen] = useState(false);
+  const [swarmState, setSwarmState] = useState(null);
+  const [swarmQuota, setSwarmQuota] = useState({ allowed: true, used: 0, limit: 5, remaining: 5, tierLabel: 'Free' });
+
+  const refreshSwarmQuota = useCallback(async () => {
+    const effectiveIsPro = Boolean(isPro || userProfile?.isPro || /pro|ultra/i.test(String(userProfile?.planTier || userProfile?.tier || '')));
+    const q = await checkSwarmDailyQuota(currentUser?.uid, userProfile?.planTier || 'free', effectiveIsPro);
+    setSwarmQuota(q);
+    return q;
+  }, [currentUser?.uid, isPro, userProfile?.isPro, userProfile?.planTier, userProfile?.tier]);
+
+  useEffect(() => {
+    refreshSwarmQuota().catch(() => {});
+  }, [refreshSwarmQuota]);
 
   const messagesEndRef = useRef(null);
   const messagesContainerRef = useRef(null);
@@ -1821,6 +1852,182 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         }
       }
 
+      if (swarmMode && !videoEditRequest) {
+        const effectiveIsPro = Boolean(isPro || userProfile?.isPro || /pro|ultra/i.test(String(userProfile?.planTier || userProfile?.tier || '')));
+        const qCheck = await checkSwarmDailyQuota(currentUser?.uid, userProfile?.planTier || 'free', effectiveIsPro);
+        setSwarmQuota(qCheck);
+        if (!qCheck.allowed && !effectiveIsPro) {
+          const quotaMsg = {
+            id: assistantId,
+            role: 'assistant',
+            content: buildSwarmQuotaMessage(qCheck),
+            timestamp: Date.now(),
+            model: 'Zulora Swarm · Quota',
+            provider: 'Zulora Swarm'
+          };
+          const quotaMessages = [...newMessages.filter(m => m.id !== assistantId), quotaMsg];
+          if (isRequestCurrent()) setMessages(quotaMessages);
+          setIsPricingModalOpen(true);
+          return;
+        }
+
+        const initialSquad = (effectiveIsPro ? SWARM_AGENT_ROSTER : SWARM_AGENT_ROSTER.filter(a => !a.proOnly))
+          .map(a => ({ ...a, status: 'queued', note: '' }));
+        let liveSwarm = {
+          runId: `swarm_${Date.now()}`,
+          prompt: basePrompt,
+          domain: 'app',
+          tier: effectiveIsPro ? 'pro' : 'free',
+          squadSize: initialSquad.length,
+          agents: initialSquad,
+          feed: [],
+          searches: [],
+          artifactCode: '',
+          architectureMarkdown: '',
+          qaChecks: [],
+          critiquePassCount: 0,
+          tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+          status: 'running'
+        };
+        setSwarmState({ ...liveSwarm });
+        setSwarmDrawerOpen(true);
+        pushThinkingStep(`Deploying ${initialSquad.length}-Agent Autonomous Swarm squad...`, 'running');
+
+        const idToken = currentUser?.getIdToken ? await currentUser.getIdToken().catch(() => '') : '';
+        const swarmResp = await fetch('/api/swarm/execute', {
+          method: 'POST',
+          signal: generationController.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
+          },
+          body: JSON.stringify({
+            prompt: fullPrompt,
+            enableWebSearch: Boolean(enableWebSearch),
+            planTier: effectiveIsPro ? 'pro' : (userProfile?.planTier || 'free')
+          })
+        });
+
+        const contentType = swarmResp.headers.get('content-type') || '';
+        if (!swarmResp.ok || !contentType.includes('text/event-stream') || !swarmResp.body) {
+          const errRaw = await swarmResp.text().catch(() => '');
+          let errJson = null;
+          try { errJson = errRaw ? JSON.parse(errRaw) : null; } catch { errJson = null; }
+          if (errJson?.swarmLimitReached) {
+            setIsPricingModalOpen(true);
+          }
+          throw new Error(errJson?.error || `Swarm failed (HTTP ${swarmResp.status})`);
+        }
+
+        const reader = swarmResp.body.getReader();
+        const decoder = new TextDecoder();
+        let sseBuf = '';
+        let completedPayload = null;
+        let streamedCodeBuf = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          sseBuf += decoder.decode(value || new Uint8Array(), { stream: !done });
+          const frames = sseBuf.split('\n\n');
+          sseBuf = frames.pop() || '';
+          for (const frame of frames) {
+            const eventMatch = frame.match(/^event:\s*([^\r\n]+)/m);
+            const dataLines = frame.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim());
+            if (!eventMatch || !dataLines.length) continue;
+            const evtName = eventMatch[1].trim();
+            let payload = null;
+            try { payload = JSON.parse(dataLines.join('\n')); } catch { continue; }
+
+            if (evtName === 'swarm_init') {
+              liveSwarm = {
+                ...liveSwarm,
+                runId: payload.runId || liveSwarm.runId,
+                domain: payload.domain || liveSwarm.domain,
+                tier: payload.tier || liveSwarm.tier,
+                squadSize: payload.squadSize || liveSwarm.squadSize,
+                agents: Array.isArray(payload.agents) ? payload.agents : liveSwarm.agents
+              };
+            } else if (evtName === 'agent_status') {
+              liveSwarm = {
+                ...liveSwarm,
+                agents: liveSwarm.agents.map(a =>
+                  a.id === payload.agentId ? { ...a, status: payload.status, note: payload.note || a.note } : a
+                )
+              };
+              if (payload.status === 'running') {
+                pushThinkingStep(`${payload.name}: ${payload.note || 'Working...'}`, 'running');
+              }
+            } else if (evtName === 'search_event') {
+              liveSwarm = { ...liveSwarm, searches: [...liveSwarm.searches, payload] };
+            } else if (evtName === 'blackboard_update') {
+              liveSwarm = {
+                ...liveSwarm,
+                feed: [...liveSwarm.feed, payload],
+                ...(payload.section === 'strategyPlan' ? { architectureMarkdown: payload.content } : {})
+              };
+            } else if (evtName === 'code_chunk') {
+              if (payload.refinementPass && payload.refinementPass > liveSwarm.critiquePassCount) {
+                streamedCodeBuf = '';
+              }
+              streamedCodeBuf += payload.delta || '';
+              liveSwarm = {
+                ...liveSwarm,
+                critiquePassCount: payload.refinementPass || liveSwarm.critiquePassCount,
+                artifactCode: streamedCodeBuf
+              };
+            } else if (evtName === 'qa_report') {
+              liveSwarm = {
+                ...liveSwarm,
+                qaChecks: Array.isArray(payload.checks) ? payload.checks : liveSwarm.qaChecks,
+                critiquePassCount: payload.passCount || liveSwarm.critiquePassCount
+              };
+            } else if (evtName === 'swarm_complete') {
+              completedPayload = payload;
+              liveSwarm = {
+                ...liveSwarm,
+                artifactCode: payload.artifactCode || liveSwarm.artifactCode,
+                architectureMarkdown: payload.architectureMarkdown || liveSwarm.architectureMarkdown,
+                qaChecks: Array.isArray(payload.qaChecks) ? payload.qaChecks : liveSwarm.qaChecks,
+                tokenUsage: payload.tokenUsage || liveSwarm.tokenUsage,
+                elapsedMs: payload.elapsedMs,
+                status: 'completed'
+              };
+            } else if (evtName === 'error') {
+              liveSwarm = { ...liveSwarm, status: payload.stopped ? 'stopped' : 'error', errorMessage: payload.error };
+              setSwarmState({ ...liveSwarm });
+              if (!payload.stopped) throw new Error(payload.error || 'Swarm error');
+            }
+            setSwarmState({ ...liveSwarm });
+          }
+          if (done) break;
+        }
+
+        await recordSwarmDailyUsage(currentUser?.uid);
+        await refreshSwarmQuota().catch(() => {});
+
+        const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
+        setQueryTime(elapsed);
+        const aiMsg = {
+          id: assistantId,
+          role: 'assistant',
+          content: completedPayload?.summary || 'Swarm execution completed. Open the Live Swarm Sandbox to preview, inspect code, or download.',
+          timestamp: Date.now(),
+          model: `Zulora Swarm · ${liveSwarm.squadSize} Agents`,
+          provider: 'Zulora Swarm',
+          queryTime: elapsed,
+          swarmRun: liveSwarm,
+          thinkingSteps: shouldShowThinkingBox ? [...thinkingSteps.map(s => ({ ...s, status: 'done' }))] : undefined
+        };
+        const finalMessages = [...newMessages.filter(m => m.id !== assistantId), aiMsg];
+        logMessage(aiMsg);
+        if (isRequestCurrent()) setMessages(finalMessages);
+        if (currentUser?.uid) {
+          await firestoreService.saveChatSession(currentUser.uid, sessionId, { id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), model: modelPreference, modelPreference, pending: false, generationState: 'complete' }).catch(console.warn);
+        }
+        if (isRequestCurrent()) onUpdateSession?.({ id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), model: modelPreference, modelPreference, pending: false, generationState: 'complete' });
+        return;
+      }
+
       if (searchIntent.shouldSearch) {
         pushThinkingStep(
           searchIntent.urls?.length ? 'Reading source pages...' : 'Searching live web via Tavily & Serper...',
@@ -2169,7 +2376,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       }
       sendingRef.current = false;
     }
-  }, [inputPrompt, loading, messages, modelPreference, enableWebSearch, attachments, currentUser, activeSession, buildContextMessages, getAttachmentDataUrl, isPro, recordUsage, setIsUsageModalOpen, setIsPricingModalOpen, onUpdateSession]);
+  }, [inputPrompt, loading, messages, modelPreference, enableWebSearch, swarmMode, refreshSwarmQuota, attachments, currentUser, activeSession, buildContextMessages, getAttachmentDataUrl, isPro, userProfile, recordUsage, setIsUsageModalOpen, setIsPricingModalOpen, onUpdateSession]);
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -2179,7 +2386,8 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   };
 
   return (
-    <div className="flex-1 min-h-0 min-w-0 flex flex-col h-full overflow-hidden relative">
+    <div className="flex-1 min-h-0 min-w-0 flex flex-row h-full overflow-hidden relative">
+      <div className="flex-1 min-h-0 min-w-0 flex flex-col h-full overflow-hidden relative">
 
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200/60 bg-white/55 px-3 py-2 dark:border-slate-800/70 dark:bg-slate-950/25 sm:px-5">
         <div className="min-w-0"><p className="truncate text-xs font-bold text-slate-800 dark:text-slate-200">Zulora AI Chat</p><p className="hidden text-[10px] text-slate-400 sm:block">{guestMode ? `${guestUsage.remaining} free demo questions remaining` : 'Live web research, 3D/code synthesis & media studio ready'}</p></div>
@@ -2217,6 +2425,10 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
                       attachmentPreviews={messageMedia.get(msg.id) || []}
                       exportArtifacts={exportArtifactsMap.get(msg.id) || []}
                       onOpenBuilder={setBuilderArtifact}
+                      onOpenSwarmSandbox={runData => {
+                        setSwarmState(runData);
+                        setSwarmDrawerOpen(true);
+                      }}
                       onSwitchModel={handleModelPreferenceChange}
                       onOpenPricing={() => setIsPricingModalOpen(true)}
                       onSendOptionAnswer={text => sendMessage(text)}
@@ -2294,6 +2506,9 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           onToggleMoreTools={() => setShowMoreTools(value => !value)}
           enableWebSearch={enableWebSearch}
           onToggleWebSearch={() => setEnableWebSearch(value => !value)}
+          swarmMode={swarmMode}
+          onToggleSwarmMode={() => setSwarmMode(value => !value)}
+          swarmBadgeLabel={(isPro || userProfile?.isPro || /pro|ultra/i.test(String(userProfile?.planTier || userProfile?.tier || ''))) ? '13x PRO' : `${swarmQuota.remaining}/5`}
         />
 
         {/* ChatGPT-style bottom non-intrusive Ad Banner */}
@@ -2326,6 +2541,17 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         reason="Sign in with Google to unlock unlimited access"
         limitReached={!guestUsage.allowed}
       />}
+      </div>
+
+      <SwarmSandboxDrawer
+        state={swarmState}
+        isOpen={swarmDrawerOpen}
+        onClose={() => setSwarmDrawerOpen(false)}
+        onStopSwarm={() => {
+          stopGeneration();
+          setSwarmState(prev => (prev && prev.status === 'running' ? { ...prev, status: 'stopped' } : prev));
+        }}
+      />
     </div>
   );
 };

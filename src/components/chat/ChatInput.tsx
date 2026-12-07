@@ -8,6 +8,7 @@ import {
   Paperclip, 
   Camera, 
   Globe, 
+  Layers,
   X,
   FileText
 } from 'lucide-react';
@@ -53,6 +54,9 @@ export interface ChatInputProps {
   showEffortMenu?: boolean;
   onToggleEffortMenu?: (e: React.MouseEvent | React.TouchEvent) => void;
   onCloseEffortMenu?: () => void;
+  swarmMode?: boolean;
+  onToggleSwarmMode?: () => void;
+  swarmBadgeLabel?: string;
 }
 
 export const ChatInput: React.FC<ChatInputProps> = ({
@@ -89,7 +93,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   onEffortChange,
   showEffortMenu = false,
   onToggleEffortMenu,
-  onCloseEffortMenu
+  onCloseEffortMenu,
+  swarmMode = false,
+  onToggleSwarmMode,
+  swarmBadgeLabel = '5/5'
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const isSubmittingRef = useRef<boolean>(false);
@@ -276,7 +283,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           onChange={(e) => setPrompt?.(e.target.value)}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
-          placeholder="Ask Zulora AI anything..."
+          placeholder={swarmMode ? 'Describe a complex website, 3D game, app, or animation for Zulora Swarm...' : 'Ask Zulora AI anything...'}
           rows={1}
           aria-label="Message Zulora AI"
           onFocus={() => {
@@ -323,6 +330,31 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           >
             <Globe className="h-4 w-4" />
           </button>
+
+          {/* 2b. Multi-Agent Swarm Mode Toggle */}
+          {onToggleSwarmMode && (
+            <button
+              type="button"
+              onClick={onToggleSwarmMode}
+              title={swarmMode ? 'Multi-Agent Swarm Mode active (Click to switch back)' : 'Activate Multi-Agent Swarm Mode (13-Agent Sandbox)'}
+              aria-pressed={swarmMode}
+              className={`h-8 px-2 sm:h-8.5 sm:px-2.5 shrink-0 flex items-center justify-center gap-1 rounded-xl border text-[11px] font-bold transition-all touch-manipulation ${
+                swarmMode
+                  ? 'border-sky-400 bg-gradient-to-r from-sky-500/20 to-indigo-500/20 text-sky-700 dark:border-sky-500 dark:text-sky-300 shadow-xs ring-1 ring-sky-400/40'
+                  : 'border-slate-200/80 dark:border-slate-700/60 text-slate-600 dark:text-slate-300 hover:border-sky-300 hover:bg-sky-50/70 dark:hover:bg-slate-800/60'
+              }`}
+            >
+              <Layers className={`h-3.5 w-3.5 shrink-0 ${swarmMode ? 'text-sky-500' : ''}`} />
+              <span className="hidden xs:inline">Swarm</span>
+              <span className={`rounded-full px-1.5 py-0.2 text-[9px] font-extrabold ${
+                swarmMode
+                  ? 'bg-sky-500 text-white'
+                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+              }`}>
+                {swarmBadgeLabel}
+              </span>
+            </button>
+          )}
 
           {/* 3. Attachment Clip */}
           <button

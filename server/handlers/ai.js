@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, createSign, verify as verifySignature } from 'node:crypto';
 import { apiKeyPool, availableProviders, providerKeys } from './apiKeyPool.js';
+import { ZULORA_GATEWAY_IDENTITY_PROMPT, sanitizeZuloraIdentityText } from './identity.js';
 import { buildSystemPrompt, FLAGSHIP_SYSTEM_PROMPT } from '../../src/services/systemPrompt.js';
 import { AI_STUDIO_SYSTEM_PROMPT } from '../../src/services/aiStudioPrompt.js';
 import { GEMINI_PRO_MODEL_ID, isCodeGenerationPrompt, isWebsiteGenerationPrompt, normalizeGeminiModelId, toGeminiInlineData } from '../../src/services/aiModels.js';
@@ -1275,6 +1276,7 @@ async function generateChat(body, streamOptions = {}) {
   const isHeavyTask = vision || coding || websiteBuild || researchMode || complex;
 
   const systemPrompt = [
+    ZULORA_GATEWAY_IDENTITY_PROMPT,
     buildSystemPrompt(body.contextMemory, new Date(), body.aiBrain, body.userVault),
     body.personalMemory ? String(body.personalMemory) : '',
     flagship || isHeavyTask ? FLAGSHIP_SYSTEM_PROMPT : '',
@@ -1364,6 +1366,7 @@ async function generateChat(body, streamOptions = {}) {
           : result.provider;
         return {
           ...result,
+          text: sanitizeZuloraIdentityText(result.text),
           provider: providerLabel,
           ...(wantsWebSearch || finalSources.length ? { sources: finalSources } : {}),
           ...(searchImages.length ? { images: searchImages } : {})
