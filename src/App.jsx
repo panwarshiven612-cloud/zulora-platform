@@ -5,6 +5,7 @@ import SignIn from './pages/SignIn';
 import Dashboard from './pages/Dashboard';
 import GuestGateModal from './components/GuestGateModal';
 import TaskToastHost from './components/TaskToastHost';
+import TermsPage from './pages/TermsPage';
 import { useSeoMeta } from './hooks/useSeoMeta';
 
 import SearchEngineView from './components/SearchEngineView';
@@ -180,6 +181,11 @@ const AppRouter = () => {
   // Root domain route: full marketing landing page.
   if (pathname === '/') {
     return <LandingPage onTryDemo={() => navigate('/dashboard', false)} onSignIn={() => navigate('/login', false)} />;
+  }
+
+  // Public Terms & Conditions route
+  if (pathname === '/terms' || pathname === '/terms.html') {
+    return <TermsPage onNavigate={navigate} />;
   }
 
   // Dashboard owns its auth-loading state and renders chat in guest mode.

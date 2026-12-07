@@ -61,10 +61,90 @@ export const API_MODELS = Object.freeze({
     dailyTokensFree: 0,
     dailySearchesPro: 50,
     maxOutputTokens: 65_536
+  },
+  'zulora-turbo-lpu': {
+    id: 'zulora-turbo-lpu',
+    backendProvider: 'groq',
+    backendModels: ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'llama-3.1-8b-instant'],
+    proOnly: false,
+    rpmFree: 10,
+    rpmPro: 60,
+    dailyRequestsFree: 100,
+    dailyTokensFree: 200_000,
+    dailySearchesPro: 0,
+    maxOutputTokens: 32_768
   }
 });
 
-// Per-instance RPM sliding window supplemented by Firestore persistence when available
+export function extractGatewayApiKey(req) {
+  const authHeader = String(req?.headers?.authorization || '').trim();
+  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (bearerMatch?.[1]) return bearerMatch[1].trim();
+  const xApiKey = String(req?.headers?.['x-api-key'] || '').trim();
+  if (xApiKey) return xApiKey;
+  return '';
+}
+
+export async function verifyGatewayApiKey(rawKey) {
+  const cleanKey = String(rawKey || '').trim();
+  if (!cleanKey || !/^zl_live_[A-Za-z0-9_]+$/i.test(cleanKey)) {
+    throw Object.assign(
+      new Error('Missing or invalid Zulora API key. Pass Authorization: Bearer zl_live_... or x-api-key header.'),
+      { status: 401, code: 'invalid_api_key' }
+    );
+  }
+  const db = getAdminFirestore();
+  const keyHash = hashApiKey(cleanKey);
+  const keySnap = await db.collection('api_keys').where('keyHash', '==', keyHash).limit(1).get();
+  if (keySnap.empty) {
+    throw Object.assign(new Error('Invalid Zulora API key.'), { status: 401, code: 'invalid_api_key' });
+  }
+  const keyDoc = keySnap.docs[0];
+  const keyData = keyDoc.data() || {};
+  if (keyData.suspended) {
+    throw Object.assign(new Error('This API key has been suspended by a Zulora administrator.'), { status: 403, code: 'key_suspended' });
+  }
+  if (!keyData.isActive) {
+    throw Object.assign(
+      new Error('This API key is inactive/stopped. Activate this key in your Zulora Developer Portal.'),
+      { status: 401, code: 'key_inactive' }
+    );
+  }
+  return { db, keyDoc, keyData, uid: String(keyData.uid) };
+}
+
+export function listGatewayModels() {
+  return Object.values(API_MODELS).map(spec => ({
+    id: spec.id,
+    object: 'model',
+    created: 1700000000,
+    owned_by: 'zulora',
+    tier: spec.proOnly ? 'pro' : 'free',
+    context_window: spec.backendProvider === 'groq' ? 131_072 : 1_000_000,
+    max_output_tokens: spec.maxOutputTokens
+  }));
+}
+
+function extractMessageText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map(part => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object') {
+          if (typeof part.text === 'string') return part.text;
+          if (typeof part.content === 'string') return part.content;
+        }
+        return '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  if (content && typeof content === 'object' && typeof content.text === 'string') {
+    return content.text;
+  }
+  return String(content || '');
+}
 const rpmBuckets = new Map();
 
 export function getAdminFirestore() {
@@ -100,6 +180,7 @@ export async function getUserPlanDetails(db, uid) {
 export function resolveModelSpec(requestedModel = 'zulora-3.5-flash-lite') {
   const clean = String(requestedModel || 'zulora-3.5-flash-lite').trim().toLowerCase().replace(/^zulora[-\s]*/i, 'zulora-');
   if (API_MODELS[clean]) return API_MODELS[clean];
+  if (clean.includes('turbo') || clean.includes('lpu') || clean.includes('llama')) return API_MODELS['zulora-turbo-lpu'];
   if (clean.includes('hydrogen') || clean.includes('4')) return API_MODELS['zulora-4-hydrogen'];
   if (clean.includes('3.8')) return API_MODELS['zulora-3.8-flash'];
   if (clean.includes('3.6')) return API_MODELS['zulora-3.6-lite'];
@@ -543,7 +624,8 @@ export async function executeGatewayChat({ rawKey, body }) {
     throw Object.assign(new Error('Request must include a non-empty messages array.'), { status: 400, code: 'invalid_request' });
   }
 
-  const lastUserPrompt = [...messages].reverse().find(m => m?.role === 'user')?.content || '';
+  const lastUserMsg = [...messages].reverse().find(m => m?.role === 'user');
+  const lastUserPrompt = extractMessageText(lastUserMsg?.content);
   if (wantsSearch && lastUserPrompt) {
     try {
       const browseOut = await smartBrowse(String(lastUserPrompt), { includeAnswer: true, includeImages: false, maxResults: 5 });
@@ -561,19 +643,25 @@ export async function executeGatewayChat({ rawKey, body }) {
   }
 
   const sysMsg = [
-    ...messages.filter(m => m?.role === 'system').map(m => String(m.content || '')),
+    ...messages.filter(m => m?.role === 'system' || m?.role === 'developer').map(m => extractMessageText(m.content)),
     webContextText ? `LIVE WEB EVIDENCE (cite inline cleanly):\n${webContextText}` : ''
   ].filter(Boolean).join('\n\n');
 
-  const contents = messages
-    .filter(m => m?.role !== 'system')
+  const openAiMessages = messages
+    .filter(m => m?.role !== 'system' && m?.role !== 'developer')
     .slice(-16)
     .map(m => ({
-      role: m?.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: String(m?.content || '') }]
+      role: m?.role === 'assistant' ? 'assistant' : 'user',
+      content: extractMessageText(m?.content)
     }));
 
-  const maxOutputTokens = Math.min(Number(body.max_tokens || body.maxOutputTokens) || 8_192, spec.maxOutputTokens);
+  const contents = openAiMessages.map(m => ({
+    role: m.role === 'assistant' ? 'model' : 'user',
+    parts: [{ text: m.content }]
+  }));
+
+  const requestedMax = Number(body.max_completion_tokens || body.max_tokens || body.maxOutputTokens) || 8_192;
+  const maxOutputTokens = Math.min(requestedMax, spec.maxOutputTokens);
   const temperature = Number.isFinite(Number(body.temperature)) ? Number(body.temperature) : 0.7;
 
   return {
@@ -584,6 +672,7 @@ export async function executeGatewayChat({ rawKey, body }) {
     dateKey,
     usageRef,
     contents,
+    openAiMessages,
     sysMsg,
     maxOutputTokens,
     temperature,
@@ -592,8 +681,96 @@ export async function executeGatewayChat({ rawKey, body }) {
   };
 }
 
+async function runGroqGateway(ctx, onChunk) {
+  const candidates = apiKeyPool.candidates('groq', { includeCooling: true });
+  const stream = Boolean(onChunk);
+  const payloadMessages = [
+    ...(ctx.sysMsg ? [{ role: 'system', content: ctx.sysMsg }] : []),
+    ...(ctx.openAiMessages || [])
+  ];
+  for (const backendModel of ctx.spec.backendModels) {
+    for (const { key, index } of candidates) {
+      try {
+        const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          signal: AbortSignal.timeout(35_000),
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${key}`
+          },
+          body: JSON.stringify({
+            model: backendModel,
+            messages: payloadMessages,
+            temperature: ctx.temperature,
+            max_tokens: ctx.maxOutputTokens,
+            stream
+          })
+        });
+        if (!response.ok) {
+          apiKeyPool.failed('groq', index);
+          continue;
+        }
+        let outputText = '';
+        let promptTokens = 0;
+        let completionTokens = 0;
+        if (stream && response.body) {
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          while (true) {
+            const { value, done } = await reader.read();
+            buf += decoder.decode(value || new Uint8Array(), { stream: !done });
+            const lines = buf.split('\n');
+            buf = lines.pop() || '';
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (!trimmed.startsWith('data:')) continue;
+              const raw = trimmed.slice(5).trim();
+              if (!raw || raw === '[DONE]') continue;
+              try {
+                const parsed = JSON.parse(raw);
+                const chunk = parsed.choices?.[0]?.delta?.content || '';
+                if (chunk) {
+                  outputText += chunk;
+                  onChunk(chunk);
+                }
+                if (parsed.usage) {
+                  promptTokens = Number(parsed.usage.prompt_tokens || promptTokens);
+                  completionTokens = Number(parsed.usage.completion_tokens || completionTokens);
+                }
+              } catch { /* ignore partial frame */ }
+            }
+            if (done) break;
+          }
+        } else {
+          const data = await response.json();
+          outputText = data.choices?.[0]?.message?.content || '';
+          promptTokens = Number(data.usage?.prompt_tokens || 0);
+          completionTokens = Number(data.usage?.completion_tokens || 0);
+        }
+        if (!outputText) continue;
+        apiKeyPool.succeeded('groq', index);
+        if (!promptTokens) {
+          const charsIn = payloadMessages.reduce((s, m) => s + String(m.content || '').length, 0);
+          promptTokens = Math.max(1, Math.ceil(charsIn / 4));
+        }
+        if (!completionTokens) {
+          completionTokens = Math.max(1, Math.ceil(outputText.length / 4));
+        }
+        return { text: outputText, promptTokens, completionTokens, totalTokens: promptTokens + completionTokens };
+      } catch {
+        apiKeyPool.failed('groq', index);
+      }
+    }
+  }
+  throw Object.assign(new Error('Zulora inference cluster is temporarily unavailable. Please retry in a moment.'), { status: 503 });
+}
+
 export async function runBackendModelForGateway(ctx, onChunk) {
-  const candidates = apiKeyPool.candidates('gemini', { includeCooling: true }).slice(0, 3);
+  if (ctx.spec?.backendProvider === 'groq') {
+    return runGroqGateway(ctx, onChunk);
+  }
+  const candidates = apiKeyPool.candidates('gemini', { includeCooling: true });
   const stream = Boolean(onChunk);
 
   for (const backendModel of ctx.spec.backendModels) {

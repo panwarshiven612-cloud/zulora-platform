@@ -82,12 +82,12 @@
     <priority>0.5</priority>
   </url>
 
-  <!-- Terms of Service -->
+  <!-- Terms & Conditions -->
   <url>
     <loc>https://zulora.in/terms</loc>
-    <lastmod>2026-10-22</lastmod>
-    <changefreq>yearly</changefreq>
-    <priority>0.5</priority>
+    <lastmod>2026-12-07</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.7</priority>
   </url>
 
 

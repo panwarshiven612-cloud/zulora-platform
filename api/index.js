@@ -14,6 +14,7 @@ import videoAnalyzeHandler from '../server/handlers/video-analyze.js';
 import videoEditHandler from '../server/handlers/video-edit.js';
 import videoRenderHandler from '../server/handlers/video-render.js';
 import v1ChatCompletionsHandler from '../server/handlers/v1-chat-completions.js';
+import v1ModelsHandler from '../server/handlers/v1-models.js';
 import voiceHandler from '../server/handlers/voice.js';
 import voiceTokenHandler from '../server/handlers/voice-token.js';
 import voicesHandler from '../server/handlers/voices.js';
@@ -60,6 +61,9 @@ const ROUTES = Object.freeze({
   'video-render/download': videoRenderHandler,
   'video-render/preview': videoRenderHandler,
   'v1/chat/completions': v1ChatCompletionsHandler,
+  'v1/chat/completions/models': v1ModelsHandler,
+  'v1/chat/completions/v1/models': v1ModelsHandler,
+  'v1/models': v1ModelsHandler,
   voice: voiceHandler,
   'voice-token': voiceTokenHandler,
   voices: voicesHandler

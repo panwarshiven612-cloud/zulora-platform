@@ -567,7 +567,8 @@ export const LandingPage = ({ onTryDemo, onSignIn }) => {
               <a href="https://wa.me/916395211325" target="_blank" rel="noopener noreferrer" className="hover:text-sky-500 transition-colors">WhatsApp +91 6395211325</a>
               <span className="text-slate-500 dark:text-slate-500">24/7 user support for Zulora AI & Zulora Drive</span>
               <a href="/privacy.html" className="hover:text-sky-500 transition-colors">Privacy Policy</a>
-              <a href="/terms.html" className="hover:text-sky-500 transition-colors">Terms of Service</a>
+              <a href="/terms" className="hover:text-sky-500 transition-colors">Terms &amp; Conditions</a>
+              <a href="/api-keys" className="hover:text-sky-500 transition-colors">Developer API</a>
             </div>
 
             {/* Credit */}

@@ -1,16 +1,25 @@
 User-agent: *
 Allow: /
+Allow: /terms
+Allow: /privacy.html
 Disallow: /admin
 Disallow: /api/
 Disallow: /_next/
 Disallow: /dist/
+Disallow: /settings
 
 # Allow major crawlers full access
 User-agent: Googlebot
 Allow: /
+Disallow: /admin
+Disallow: /api/
+Disallow: /settings
 
 User-agent: Bingbot
 Allow: /
+Disallow: /admin
+Disallow: /api/
+Disallow: /settings
 
 User-agent: Slurp
 Allow: /

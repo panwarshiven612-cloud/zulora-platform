@@ -57,6 +57,16 @@ const ROUTE_META = {
     title: 'Account Settings — Zulora AI',
     description: 'Manage your Zulora AI account, plan, API usage and connected services.',
     canonical: `${BASE_URL}/settings`
+  },
+  '/terms': {
+    title: 'Terms & Conditions — Zulora AI & Developer API Gateway',
+    description: 'Terms of Service and Developer API Gateway policies for Zulora AI (zulora.in): API key rules, tier quotas, acceptable use, and liability.',
+    canonical: `${BASE_URL}/terms`
+  },
+  '/api-keys': {
+    title: 'Developer API Keys & Gateway — Zulora AI',
+    description: 'Generate and manage Zulora API keys for /api/v1/models and OpenAI-compatible /api/v1/chat/completions endpoints.',
+    canonical: `${BASE_URL}/api-keys`
   }
 };
 

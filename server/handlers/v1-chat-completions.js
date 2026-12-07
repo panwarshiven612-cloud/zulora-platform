@@ -4,6 +4,7 @@
 
 import {
   executeGatewayChat,
+  extractGatewayApiKey,
   recordGatewayUsage,
   runBackendModelForGateway
 } from './apiKeysStore.js';
@@ -21,7 +22,7 @@ export default async function handler(req, res) {
   try {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, x-api-key, Content-Type');
 
     if (req.method === 'OPTIONS') {
       return res.status(204).end();
@@ -30,10 +31,9 @@ export default async function handler(req, res) {
       return sendError(res, 405, 'Method not allowed. Use POST /api/v1/chat/completions.');
     }
 
-    const authHeader = String(req.headers.authorization || '');
-    const match = authHeader.match(/^Bearer\s+(zl_live_[A-Za-z0-9_]+)$/i);
-    if (!match?.[1]) {
-      return sendError(res, 401, 'Missing or invalid Zulora API key. Pass Authorization: Bearer zl_live_...', 'authentication_error', 'missing_api_key');
+    const rawKey = extractGatewayApiKey(req);
+    if (!/^zl_live_[A-Za-z0-9_]+$/i.test(rawKey)) {
+      return sendError(res, 401, 'Missing or invalid Zulora API key. Pass Authorization: Bearer zl_live_... or x-api-key header.', 'authentication_error', 'missing_api_key');
     }
 
     let body = req.body || {};
@@ -44,7 +44,7 @@ export default async function handler(req, res) {
 
     let ctx;
     try {
-      ctx = await executeGatewayChat({ rawKey: match[1], body });
+      ctx = await executeGatewayChat({ rawKey, body });
     } catch (err) {
       return sendError(res, err?.status || 401, err?.message || 'API gateway request rejected.', err?.status === 401 ? 'authentication_error' : 'rate_limit_error', err?.code || null, err?.retryAfter || null);
     }

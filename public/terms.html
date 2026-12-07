@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#edf6ff">
-  <meta name="description" content="Terms of Service for Zulora AI, including acceptable use, intellectual property, AI output, liability, and account termination.">
-  <link rel="canonical" href="https://zulora.in/terms.html">
-  <title>Terms of Service | Zulora AI</title>
+  <meta name="description" content="Terms of Service and Developer API Gateway terms for Zulora AI (zulora.in), including acceptable use, API key quotas, Free vs Pro plans, AI output, and liability.">
+  <link rel="canonical" href="https://zulora.in/terms">
+  <title>Terms &amp; Conditions | Zulora AI</title>
   <style>
     :root {
       color-scheme: light;
@@ -62,7 +62,7 @@
     <header>
       <h1>Terms of Service</h1>
       <p class="intro">These terms govern access to and use of Zulora AI and related Zulora services at <a href="https://zulora.in">zulora.in</a>.</p>
-      <p class="updated"><strong>Effective date:</strong> October 1, 2026</p>
+      <p class="updated"><strong>Effective date:</strong> December 7, 2026</p>
     </header>
 
     <main>
@@ -117,12 +117,27 @@
       </section>
 
       <section>
-        <h2>8. Contact</h2>
-        <p>For questions about these terms, contact our 24/7 Zulora AI & Zulora Drive user support team at <a href="mailto:zulora.help@gmail.com">zulora.help@gmail.com</a> or <a href="https://wa.me/916395211325" target="_blank" rel="noopener noreferrer">WhatsApp +91 6395211325</a>.</p>
+        <h2>8. Developer API Gateway, Keys &amp; Quotas</h2>
+        <p>External tools and applications integrating with <code>/api/v1/models</code> and <code>/api/v1/chat/completions</code> via <code>zl_live_*</code> API keys (passed via <code>Authorization: Bearer</code> or <code>x-api-key</code>) are subject to key security and rate limits:</p>
+        <ul>
+          <li>Free accounts may store up to 3 API keys (Pro up to 5), with strictly ONE active key allowed per account at a time. Keys are SHA-256 hashed server-side and displayed once at creation.</li>
+          <li>Free API keys permit access to <code>zulora-3.5-flash-lite</code> (10 req/min, 100 responses/day, 200,000 tokens/day), <code>zulora-3.6-lite</code> (10 req/min, 50 responses/day, 200,000 tokens/day), and <code>zulora-turbo-lpu</code>.</li>
+          <li>Pro subscriptions unlock <code>zulora-3.8-flash</code> and <code>zulora-4-hydrogen</code> with up to 50 live web searches/day per model. Circumventing quotas or sharing keys across unauthorized accounts may trigger immediate key suspension.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>9. Contact</h2>
+        <p>For questions about these terms, contact our 24/7 Zulora AI &amp; Zulora Drive user support team at <a href="mailto:zulora.help@gmail.com">zulora.help@gmail.com</a> or <a href="https://wa.me/916395211325" target="_blank" rel="noopener noreferrer">WhatsApp +91 6395211325</a>.</p>
         <p>Operator: Shiven Panwar (Zulora AI) · <a href="https://zulora.in">https://zulora.in</a></p>
       </section>
     </main>
-    <footer>© 2026 Zulora AI</footer>
+    <footer>
+      <span>© 2026 Zulora AI</span>
+      <a href="/">Home</a>
+      <a href="/privacy.html">Privacy Policy</a>
+      <a href="/dashboard">Workspace</a>
+    </footer>
   </div>
 </body>
 </html>
