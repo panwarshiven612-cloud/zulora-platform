@@ -98,6 +98,7 @@ export interface ApiKeyDailyUsageSummary {
     inputTokens?: number;
     outputTokens?: number;
     tokens?: number;
+    totalTokens?: number;
     searches?: number;
   }>;
 }

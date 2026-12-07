@@ -143,7 +143,7 @@ function probeAndSampleVideoInBrowser(
         onProgress?.('Probing video specs & frame grid...', 8);
         const rawDuration = Number(video.duration);
         const duration = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.round(rawDuration * 100) / 100 : 8;
-        if (duration > maxAllowedSeconds) {
+        if (duration > maxAllowedSeconds + 0.5) {
           const tierName = maxAllowedSeconds >= 60 ? 'PRO' : 'FREE';
           fail(Object.assign(
             new Error(`Video duration (${duration.toFixed(1)}s) exceeds your ${tierName} plan limit of ${maxAllowedSeconds}s.`),

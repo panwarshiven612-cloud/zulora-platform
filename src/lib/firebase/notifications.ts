@@ -107,7 +107,12 @@ export async function sendServerPushNotification(
     },
     body: JSON.stringify(payload)
   });
-  const data = await res.json().catch(() => ({}));
+  const rawText = await res.text().catch(() => '');
+  let data: any = {};
+  if (rawText) {
+    try { data = JSON.parse(rawText); }
+    catch { data = { error: rawText.trim().slice(0, 200) }; }
+  }
   if (!res.ok) throw new Error(data.error || `Push delivery failed (HTTP ${res.status})`);
   return data;
 }

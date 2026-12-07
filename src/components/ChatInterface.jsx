@@ -74,6 +74,7 @@ import { guestGate } from '../services/guestGate';
 import { backgroundTaskManager } from '../services/backgroundTaskManager';
 import { runFullVideoPipeline } from '../services/videoEditAgent';
 import { MotionArtifact, detectMotionArtifact } from './chat/MotionArtifact';
+import ClarifyingOptionsCard, { detectClarifyingOptions } from './chat/ClarifyingOptionsCard';
 import ThoughtProcess from './chat/ThoughtProcess';
 import ResponseProcess from './chat/ResponseProcess';
 import { getUserPersonalContext, saveUserConversationContext, indexUserFact } from '../lib/ai/memory';
@@ -466,7 +467,7 @@ const TypingIndicator = () => (
 /* ============================================================
    MESSAGE BUBBLE
    ============================================================ */
-const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onReconnect, onSwitchModel, onOpenPricing }) => {
+const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onReconnect, onSwitchModel, onOpenPricing, onSendOptionAnswer }) => {
   const isUser = message.role === 'user';
   const timestamp = message.timestamp
     ? new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -555,9 +556,25 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
                 provider={message.provider}
               />
               {(() => {
-                const art = !message.streaming && message.role === 'assistant' ? detectMotionArtifact(message.content) : null;
-                if (art && art.hasArtifact) return React.createElement(React.Fragment, null, React.createElement(MotionArtifact, { htmlCode: art.htmlCode, title: art.title }), React.createElement(MarkdownContent, { content: art.cleanedText, promptContext, inlineImages: message.images, onOpenBuilder }));
-                return React.createElement(MarkdownContent, { content: message.content, promptContext, inlineImages: message.images, onOpenBuilder });
+                const rawContent = String(message.content || '');
+                const optResult = !message.streaming && message.role === 'assistant' ? detectClarifyingOptions(rawContent) : null;
+                const displaySource = optResult?.hasOptions ? optResult.cleanedText : rawContent;
+                const art = !message.streaming && message.role === 'assistant' ? detectMotionArtifact(displaySource) : null;
+                return (
+                  <>
+                    {art && art.hasArtifact ? (
+                      <>
+                        <MotionArtifact htmlCode={art.htmlCode} title={art.title} />
+                        <MarkdownContent content={art.cleanedText} promptContext={promptContext} inlineImages={message.images} onOpenBuilder={onOpenBuilder} />
+                      </>
+                    ) : (
+                      <MarkdownContent content={displaySource} promptContext={promptContext} inlineImages={message.images} onOpenBuilder={onOpenBuilder} />
+                    )}
+                    {optResult?.hasOptions && optResult.payload && onSendOptionAnswer && (
+                      <ClarifyingOptionsCard payload={optResult.payload} onSubmit={onSendOptionAnswer} />
+                    )}
+                  </>
+                );
               })()}
               {Array.isArray(exportArtifacts) && exportArtifacts.map((artifact, idx) => (
                 <FileDownloadCard key={`${artifact.filename}-${idx}`} artifact={artifact} />
@@ -1156,7 +1173,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
     // Native Google connector results are handled directly by the connector
     // engine. Window history cleanly to the latest 10 turns and trim massive old
     // code blocks so follow-ups never inflate input tokens.
-    return messages
+    const windowed = messages
       .filter(message => message.provider !== 'Native API Connectors')
       .slice(-10)
       .map((message, idx, arr) => {
@@ -1169,9 +1186,17 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           }).slice(-3000);
         }
         const videoNote = message?.videoContext?.summary ? `\n\n${message.videoContext.summary}` : '';
-        return { role: message.role, content: `${text}${videoNote}`.trim() };
+        return { role: message.role, content: `${text}${videoNote}`.trim(), hasVideoNote: Boolean(videoNote) };
       });
-  }, [messages]);
+
+    const sessionVideoSummary = activeSession?.videoContext?.summary;
+    const hasVideoNoteInWindow = windowed.some(m => m.hasVideoNote);
+    const cleaned = windowed.map(({ role, content }) => ({ role, content }));
+    if (sessionVideoSummary && !hasVideoNoteInWindow) {
+      cleaned.unshift({ role: 'user', content: sessionVideoSummary });
+    }
+    return cleaned;
+  }, [messages, activeSession?.videoContext?.summary]);
 
   const sendMessage = useCallback(async (promptOverride = null) => {
     if (sendingRef.current) return;
@@ -1600,13 +1625,14 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           'running'
         );
         try {
+          const effectiveIsPro = Boolean(isPro || userProfile?.isPro || /pro|ultra/i.test(String(userProfile?.planTier || userProfile?.tier || '')));
           const idToken = currentUser?.getIdToken ? await currentUser.getIdToken().catch(() => '') : '';
           const vRes = await analyzeUploadedVideo(
             videoAnalysisFile,
             idToken,
             (stage, pct) => pushThinkingStep(stage, pct === 100 ? 'done' : 'running', `${pct}%`),
             generationController.signal,
-            { maxAllowedSeconds: isPro ? 60 : 40, prompt: basePrompt }
+            { maxAllowedSeconds: effectiveIsPro ? 60 : 40, prompt: basePrompt }
           );
           const videoSummaryText = buildVideoContextSummary(videoAnalysisFile.name, vRes);
           if (isReferenceBuildFromMedia) {
@@ -1673,10 +1699,11 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           if (vErr?.upgradeRequired) setIsPricingModalOpen(true);
           pushThinkingStep('Video skill fallback', 'done', vErr?.message || '');
           if (!isReferenceBuildFromMedia && (vErr?.upgradeRequired || vErr?.status === 403 || vErr?.status === 413 || Number(videoAnalysisFile.size || 0) > MAX_INLINE_VIDEO_BYTES)) {
+            const effectiveIsPro = Boolean(isPro || userProfile?.isPro || /pro|ultra/i.test(String(userProfile?.planTier || userProfile?.tier || '')));
             const errMsg = {
               id: assistantId,
               role: 'assistant',
-              content: `⚠️ **Video Analysis Notice**: ${vErr?.message || 'Could not process this video file cleanly.'}\n\nPlease make sure the clip is under ${isPro ? 60 : 40} seconds (MP4/MOV/WEBM) and try again.`,
+              content: `⚠️ **Video Analysis Notice**: ${vErr?.message || 'Could not process this video file cleanly.'}\n\nPlease make sure the clip is under ${effectiveIsPro ? 60 : 40} seconds (MP4/MOV/WEBM) and try again.`,
               timestamp: Date.now(),
               model: 'Zulora Video Analyst',
               provider: 'Zulora Video Analyst',
@@ -2192,6 +2219,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
                       onOpenBuilder={setBuilderArtifact}
                       onSwitchModel={handleModelPreferenceChange}
                       onOpenPricing={() => setIsPricingModalOpen(true)}
+                      onSendOptionAnswer={text => sendMessage(text)}
                     />
                     {isLastCompletedAssistant && !loading && (
                       <div className="w-full pl-0 sm:pl-11 pr-0 sm:pr-2 mt-1">

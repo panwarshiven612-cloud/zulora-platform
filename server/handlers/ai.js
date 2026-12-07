@@ -851,8 +851,12 @@ async function tryGemini(messages, options = {}) {
   if (!baseContents.length) baseContents.push({ role: 'user', parts: [{ text: 'Hello' }] });
   const keys = apiKeyPool.candidates('gemini', {
     preferBest: Boolean(options.preferBestKey),
-    includeCooling: Boolean(options.includeCoolingKeys)
-  }).slice(0, 3);
+    includeCooling: Boolean(options.includeCoolingKeys),
+    pinnedAccount: options.pinnedAccount,
+    pinnedKeyIndex: options.pinnedKeyIndex,
+    strictAccount: Boolean(options.strictAccount),
+    allowMultiAccountFailover: Boolean(options.allowMultiAccountFailover)
+  }).slice(0, options.strictAccount && !options.allowMultiAccountFailover ? 7 : 12);
   const model = options.model || GEMINI_FLASH_MODEL_ID;
   const isHeavy = parts.length > 0 || options.coding || options.flagship || model === 'gemini-4-hydrogen' || model === 'gemini-3.8-flash' || (Number(options.maxTokens) || 0) >= 20_000;
   const firstTokenTimeoutMs = options.timeoutMs || (isHeavy ? 28_000 : 8_000);
@@ -1282,6 +1286,11 @@ async function generateChat(body, streamOptions = {}) {
   const messages = plainMessages(body.messages, systemPrompt, isHeavyTask);
 
   const strictModel = requestedPreference !== 'auto';
+  const pinnedAccount = body.pinnedAccount || body.accountId || process.env.ZULORA_PINNED_ACCOUNT || '';
+  const pinnedKeyIndex = body.pinnedKeyIndex ?? (process.env.ZULORA_PINNED_KEY_INDEX !== undefined ? Number(process.env.ZULORA_PINNED_KEY_INDEX) : undefined);
+  const strictAccount = Boolean(body.strictAccount || pinnedAccount || Number.isInteger(Number(pinnedKeyIndex)) || process.env.ZULORA_STRICT_ACCOUNT === '1');
+  const allowMultiAccountFailover = !strictAccount || Boolean(body.allowMultiAccountFailover);
+
   const preference = requestedPreference === 'auto'
     ? (isHeavyTask || vision || wantsWebSearch ? 'gemini-3.8-flash' : 'gemini-3.5-flash-lite')
     : requestedPreference;
@@ -1294,8 +1303,8 @@ async function generateChat(body, streamOptions = {}) {
   const groqModel = 'llama-3.3-70b-versatile';
 
   // Auto Mode: fast lightweight queries -> Gemini 3.5 Flash Lite first; complex/coding/reasoning/research/vision -> Gemini 3.8 Flash (65k tokens).
-  // Manual selection: honor user's explicit provider/model cleanly across rotated keys.
-  const order = vision
+  // Strict Account Pinning: stay strictly on selected provider/account without cross-provider jumps when failover is disabled.
+  const order = (vision || (strictAccount && !allowMultiAccountFailover && (isDirectGemini || requestedPreference === 'gemini')))
     ? ['gemini']
     : requestedPreference === 'auto'
       ? (isHeavyTask || wantsWebSearch ? ['gemini', 'openrouter', 'groq'] : ['gemini', 'groq', 'openrouter'])
@@ -1329,6 +1338,10 @@ async function generateChat(body, streamOptions = {}) {
             coding: coding || websiteBuild,
             flagship: flagship || isHeavyTask,
             preferBestKey: flagship || isHeavyTask,
+            pinnedAccount,
+            pinnedKeyIndex,
+            strictAccount,
+            allowMultiAccountFailover,
             timeoutMs: isHeavyTask || geminiModel === 'gemini-3.8-flash' ? 24_000 : 12_000,
             maxTokens: resolvedMaxTokens,
             ...streamOptions

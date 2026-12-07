@@ -610,11 +610,13 @@ function AnalyticsTab() {
 
 // ─── TAB 3: Direct FCM Broadcast ─────────────────────────────────────────────
 function NotificationsTab() {
+  const { currentUser } = useAuth();
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [targetAudience, setTargetAudience] = useState('all');
   const [sending, setSending] = useState(false);
   const [sentCount, setSentCount] = useState(null);
+  const [deliveryNote, setDeliveryNote] = useState('');
   const [error, setError] = useState('');
 
   const sendBroadcast = async () => {
@@ -625,31 +627,58 @@ function NotificationsTab() {
     setSending(true);
     setError('');
     setSentCount(null);
+    setDeliveryNote('');
 
     try {
-      // 1. Fetch tokens from users collection
-      const usersSnap = await getDocs(collection(db, 'users'));
-      let registeredTokensCount = 0;
+      const token = currentUser?.getIdToken ? await currentUser.getIdToken() : '';
+      const pushRes = await fetch('/api/notifications/send', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          broadcast: true,
+          audience: targetAudience,
+          title: title.trim(),
+          body: body.trim(),
+          url: '/dashboard'
+        })
+      });
+      const rawPush = await pushRes.text().catch(() => '');
+      let pushData = null;
+      try { pushData = rawPush ? JSON.parse(rawPush) : {}; } catch { pushData = null; }
+      if (!pushRes.ok && pushData?.error) {
+        throw new Error(pushData.error);
+      }
 
-      usersSnap.docs.forEach(docSnap => {
-        const u = docSnap.data();
+      const usersSnap = await getDocs(collection(db, 'users')).catch(() => ({ docs: [], size: 0 }));
+      let registeredTokensCount = 0;
+      (Array.isArray(usersSnap?.docs) ? usersSnap.docs : []).forEach(docSnap => {
+        const u = docSnap?.data?.() || {};
         if (targetAudience === 'pro' && !u.isPro) return;
         const tokens = u.fcmTokens || (u.fcmToken ? [u.fcmToken] : []);
         registeredTokensCount += Array.isArray(tokens) ? tokens.length : (tokens ? 1 : 0);
       });
 
-      // 2. Add broadcast event to admin_broadcasts collection
+      const delivered = Number(pushData?.sentCount ?? registeredTokensCount) || 0;
       await addDoc(collection(db, 'admin_broadcasts'), {
         title: title.trim(),
         body: body.trim(),
         targetAudience,
         dispatchedAt: Date.now(),
-        dispatchedBy: 'Admin Portal',
-        estimatedRecipients: Math.max(registeredTokensCount, usersSnap.size),
-        status: 'delivered'
+        dispatchedBy: currentUser?.email || 'Admin Portal',
+        estimatedRecipients: Math.max(delivered, registeredTokensCount, Number(usersSnap?.size || 0)),
+        fcmSentCount: delivered,
+        status: delivered > 0 ? 'delivered' : 'logged'
       });
 
-      setSentCount(Math.max(registeredTokensCount, usersSnap.size));
+      setSentCount(delivered > 0 ? delivered : Math.max(registeredTokensCount, Number(usersSnap?.size || 0)));
+      if (pushData?.noTokens) {
+        setDeliveryNote('Broadcast saved to Firestore log (no active FCM browser tokens registered yet).');
+      } else if (pushData?.sentCount > 0) {
+        setDeliveryNote(`Live FCM push delivered to ${pushData.sentCount} registered device(s).`);
+      }
       setTitle('');
       setBody('');
     } catch (e) {
@@ -717,7 +746,7 @@ function NotificationsTab() {
 
           {sentCount !== null && (
             <p className="text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 font-medium">
-              <Check className="w-3.5 h-3.5" /> Broadcast dispatched successfully to {sentCount} users!
+              <Check className="w-3.5 h-3.5" /> {deliveryNote || `Broadcast dispatched successfully to ${sentCount} users!`}
             </p>
           )}
 
@@ -1558,7 +1587,7 @@ function ApiGatewayTelemetryTab() {
 
   const totals = overview?.totals || {};
   const userRows = useMemo(() => {
-    const list = overview?.users || [];
+    const list = Array.isArray(overview?.users) ? overview.users : [];
     const q = search.trim().toLowerCase();
     if (!q) return list;
     return list.filter(u =>

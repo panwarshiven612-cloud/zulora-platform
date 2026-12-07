@@ -192,18 +192,25 @@ export default function DeveloperApiPortal() {
     }
   };
 
-  const keys = data?.keys || [];
-  const activeKey = keys.find(k => k.isActive && !k.suspended) || null;
+  const keys = Array.isArray(data?.keys) ? data.keys : [];
+  const activeKey = keys.find(k => k?.isActive && !k?.suspended) || null;
   const planIsPro = data?.plan?.isPro ?? isPro;
   const maxStoredKeys = planIsPro ? 5 : 3;
   const byModel = data?.usage?.byModel || {};
 
-  const flashLiteUsed = Number(byModel['zulora-3.5-flash-lite']?.requests || 0);
-  const flashLiteTokens = Number(byModel['zulora-3.5-flash-lite']?.tokens || 0);
-  const lite36Used = Number(byModel['zulora-3.6-lite']?.requests || 0);
-  const lite36Tokens = Number(byModel['zulora-3.6-lite']?.tokens || 0);
-  const searchesUsed = Number(data?.usage?.searches || 0);
   const bonusTokens = Number(data?.usage?.bonusTokens || 0);
+  const flashLiteUsed = Number(byModel['zulora-3.5-flash-lite']?.requests || 0);
+  const flashLiteTokens = Number(byModel['zulora-3.5-flash-lite']?.tokens || byModel['zulora-3.5-flash-lite']?.totalTokens || 0);
+  const flashLiteRemainingReqs = Math.max(0, 100 - flashLiteUsed);
+  const flashLiteRemainingTokens = Math.max(0, 200_000 + bonusTokens - flashLiteTokens);
+
+  const lite36Used = Number(byModel['zulora-3.6-lite']?.requests || 0);
+  const lite36Tokens = Number(byModel['zulora-3.6-lite']?.tokens || byModel['zulora-3.6-lite']?.totalTokens || 0);
+  const lite36RemainingReqs = Math.max(0, 50 - lite36Used);
+  const lite36RemainingTokens = Math.max(0, 200_000 + bonusTokens - lite36Tokens);
+
+  const searchesUsed = Number(data?.usage?.searches || 0);
+  const searchesRemaining = Math.max(0, 50 - searchesUsed);
 
   const snippetText = useMemo(() => {
     const activeSecretHint = revealedSecret?.key || 'zl_live_YOUR_API_KEY';
@@ -394,7 +401,9 @@ console.log(completion.choices[0].message.content);`;
               {flashLiteUsed.toLocaleString()} {planIsPro ? 'reqs' : '/ 100 reqs'}
             </div>
             <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Tokens today: {flashLiteTokens.toLocaleString()}{planIsPro ? '' : ` / ${(200_000 + bonusTokens).toLocaleString()}`}
+              {planIsPro
+                ? `Tokens today: ${flashLiteTokens.toLocaleString()}`
+                : `${flashLiteRemainingReqs} reqs · ${flashLiteRemainingTokens.toLocaleString()} tok left`}
             </div>
           </div>
 
@@ -407,7 +416,9 @@ console.log(completion.choices[0].message.content);`;
               {lite36Used.toLocaleString()} {planIsPro ? 'reqs' : '/ 50 reqs'}
             </div>
             <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Tokens today: {lite36Tokens.toLocaleString()}{planIsPro ? '' : ` / ${(200_000 + bonusTokens).toLocaleString()}`}
+              {planIsPro
+                ? `Tokens today: ${lite36Tokens.toLocaleString()}`
+                : `${lite36RemainingReqs} reqs · ${lite36RemainingTokens.toLocaleString()} tok left`}
             </div>
           </div>
 
@@ -420,7 +431,7 @@ console.log(completion.choices[0].message.content);`;
               {planIsPro ? `${searchesUsed} / 50 searches` : 'Pro Tier Only'}
             </div>
             <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              {planIsPro ? 'Included on 3.8 Flash & 4 Hydrogen' : 'Upgrade to Pro to unlock 3.8 & 4'}
+              {planIsPro ? `${searchesRemaining} remaining today (3.8 & 4)` : 'Upgrade to Pro to unlock 3.8 & 4'}
             </div>
           </div>
         </div>

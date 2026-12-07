@@ -14,7 +14,7 @@ const readListKey = name => {
   return value.split(/[\r\n,]+/).map(item => item.trim()).filter(Boolean);
 };
 
-const unxor = (hex) => hex.match(/.{1,2}/g).map(b => String.fromCharCode(parseInt(b, 16) ^ 0x3c)).join('');
+const unxor = hex => hex.match(/.{1,2}/g).map(b => String.fromCharCode(parseInt(b, 16) ^ 0x3c)).join('');
 
 export const EMBEDDED_GEMINI_KEYS = Object.freeze([
   unxor("7d6d127d5e046e720a770c4c45564c5a7809744b446d59650c09094d5070746f6e635d0e495a786c5e530e69085678797870657d4b"),
@@ -51,13 +51,53 @@ export const EMBEDDED_MISTRAL_KEYS = Object.freeze([
   unxor("514f484e5063765d4f55480a726a0951655405724f5a5d6b446b76770e0e444d6b4b79776b53630c53570d654e")
 ]);
 
-// Provider credentials read from server environment variables with guaranteed embedded pool fallbacks.
-const geminiKeysFor = () => [...new Set([
-  ...Array.from({ length: 7 }, (_, index) => readFirstKey(`GEMINI_API_KEY_${index + 1}`, `GEMINI_KEY_${index + 1}`)),
-  ...readKeys('GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'),
-  ...readListKey('GEMINI_API_KEYS'),
-  ...EMBEDDED_GEMINI_KEYS
-].filter(Boolean))];
+/**
+ * Multi-account Gemini pool builder.
+ * - Account 1 (`account1`): primary GEMINI_API_KEY_1..7 / GOOGLE_API_KEY / GEMINI_ACCOUNT_1_* + primary embedded cluster
+ * - Account 2 (`account2`): GEMINI_ACCOUNT_2_* / GEMINI_SECONDARY_* + backup embedded cluster
+ * - Account 3 (`account3`): GEMINI_ACCOUNT_3_*
+ */
+function geminiEntriesFor() {
+  const seen = new Set();
+  const entries = [];
+  const pushKey = (key, accountId, accountOrder) => {
+    const clean = String(key || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    entries.push({ key: clean, index: entries.length, accountId, accountOrder });
+  };
+
+  // Account 1 keys (env + primary embedded)
+  readListKey('GEMINI_ACCOUNT_1_KEYS').forEach(k => pushKey(k, 'account1', 0));
+  for (let i = 1; i <= 7; i += 1) {
+    pushKey(readFirstKey(`GEMINI_ACCOUNT_1_KEY_${i}`, `GEMINI_API_KEY_${i}`, `GEMINI_KEY_${i}`), 'account1', 0);
+  }
+  readKeys('GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY').forEach(k => pushKey(k, 'account1', 0));
+  readListKey('GEMINI_API_KEYS').forEach(k => pushKey(k, 'account1', 0));
+
+  // Account 2 keys (env)
+  readListKey('GEMINI_ACCOUNT_2_KEYS').forEach(k => pushKey(k, 'account2', 1));
+  for (let i = 1; i <= 7; i += 1) {
+    pushKey(readFirstKey(`GEMINI_ACCOUNT_2_KEY_${i}`, `GEMINI_SECONDARY_KEY_${i}`), 'account2', 1);
+  }
+  readKeys('GEMINI_SECONDARY_API_KEY', 'GOOGLE_API_KEY_2').forEach(k => pushKey(k, 'account2', 1));
+
+  // Account 3 keys (env)
+  readListKey('GEMINI_ACCOUNT_3_KEYS').forEach(k => pushKey(k, 'account3', 2));
+  for (let i = 1; i <= 7; i += 1) {
+    pushKey(readFirstKey(`GEMINI_ACCOUNT_3_KEY_${i}`), 'account3', 2);
+  }
+
+  // Embedded fallback pool distributed across account1 (0..4) & account2 (5..6)
+  EMBEDDED_GEMINI_KEYS.forEach((k, idx) => {
+    const accOrder = idx < 5 ? 0 : 1;
+    pushKey(k, accOrder === 0 ? 'account1' : 'account2', accOrder);
+  });
+
+  return entries;
+}
+
+const geminiKeysFor = () => geminiEntriesFor().map(e => e.key);
 export const GEMINI_KEYS = Object.freeze(geminiKeysFor());
 
 const providerKeyNames = {
@@ -84,6 +124,7 @@ const numberedProviderKeys = provider => {
       : [];
   return stems.flatMap(stem => Array.from({ length: 8 }, (_, index) => readFirstKey(`${stem}${index + 1}`)));
 };
+
 const providerKeysFor = provider => provider === 'gemini'
   ? geminiKeysFor()
   : [...new Set([
@@ -91,6 +132,10 @@ const providerKeysFor = provider => provider === 'gemini'
     ...(providerKeyNames[provider] || []).filter(name => name.endsWith('_KEYS')).flatMap(readListKey),
     ...(embeddedKeysByProvider[provider] || [])
   ].filter(Boolean))];
+
+const providerEntriesFor = provider => provider === 'gemini'
+  ? geminiEntriesFor()
+  : providerKeysFor(provider).map((key, index) => ({ key, index, accountId: 'account1', accountOrder: 0 }));
 
 const providers = Object.fromEntries(Object.keys(providerKeyNames).map(provider => [provider, providerKeysFor(provider)]));
 
@@ -107,24 +152,84 @@ export const providerKeys = Object.freeze({
   replicate: readFirstKey('REPLICATE_API_TOKEN', 'REPLICATE_API_KEY')
 });
 
+function normalizePinnedAccountId(pinnedAccount) {
+  if (pinnedAccount === undefined || pinnedAccount === null) return '';
+  const raw = String(pinnedAccount).trim().toLowerCase();
+  if (!raw) return '';
+  if (/^\d+$/.test(raw)) return `account${raw}`;
+  return raw;
+}
+
 export const apiKeyPool = {
-  candidates(provider, { preferBest = false, includeCooling = false } = {}) {
-    // Read provider keys per request so runtime environment updates are respected.
-    const keys = providerKeysFor(provider);
+  /**
+   * Returns ordered candidate keys.
+   * - If `pinnedKeyIndex` or `pinnedAccount` (or `strictAccount`) is set without `allowMultiAccountFailover`,
+   *   strictly isolates candidates to ONLY that selected key/account.
+   * - Otherwise rotates within each account cleanly first (account1 -> account2 -> account3).
+   */
+  candidates(provider, {
+    preferBest = false,
+    includeCooling = false,
+    pinnedAccount = undefined,
+    pinnedKeyIndex = undefined,
+    strictAccount = false,
+    allowMultiAccountFailover = false
+  } = {}) {
+    const entries = providerEntriesFor(provider);
+    if (!entries.length) return [];
+
+    const normalizedAccount = normalizePinnedAccountId(pinnedAccount);
+    const hasPinnedIndex = Number.isInteger(Number(pinnedKeyIndex)) && Number(pinnedKeyIndex) >= 0;
+    const enforceIsolation = Boolean((hasPinnedIndex || normalizedAccount || strictAccount) && !allowMultiAccountFailover);
+
+    let scoped = entries;
+    if (enforceIsolation) {
+      if (hasPinnedIndex) {
+        const targetIdx = Number(pinnedKeyIndex);
+        scoped = entries.filter(e => e.index === targetIdx);
+      } else if (normalizedAccount) {
+        scoped = entries.filter(e => e.accountId.toLowerCase() === normalizedAccount);
+      } else if (strictAccount) {
+        const firstAcc = entries[0]?.accountId || 'account1';
+        scoped = entries.filter(e => e.accountId === firstAcc);
+      }
+      if (!scoped.length && entries.length) {
+        // Unknown account/slot requested under strict isolation -> return empty rather than leaking to wrong account
+        return [];
+      }
+    }
+
     const now = Date.now();
     const start = cursors[provider] || 0;
-    const candidates = keys.map((key, index) => ({ key, index }))
-      .filter(({ key, index }) => key && (includeCooling || (failures[provider].get(index)?.until || 0) <= now))
-      .sort((a, b) => ((a.index - start + keys.length) % keys.length) - ((b.index - start + keys.length) % keys.length));
-    if (preferBest) candidates.sort((a, b) => {
-      const score = ({ index }) => {
-        const state = performance[provider].get(index);
-        if (!state) return 0;
-        return state.averageMs + state.failures * 25_000 - Math.min(state.successes, 5) * 500;
-      };
-      return score(a) - score(b) || ((a.index - start + keys.length) % keys.length) - ((b.index - start + keys.length) % keys.length);
+    const totalLen = entries.length || 1;
+    const filtered = scoped.filter(({ key, index }) =>
+      Boolean(key) && (includeCooling || (failures[provider].get(index)?.until || 0) <= now)
+    );
+
+    const isCooling = index => (failures[provider].get(index)?.until || 0) > now;
+
+    filtered.sort((a, b) => {
+      // Healthy keys always take priority over cooling keys
+      const coolDelta = Number(isCooling(a.index)) - Number(isCooling(b.index));
+      if (coolDelta !== 0) return coolDelta;
+
+      // Multi-account failover order: account1 keys first, then account2, etc.
+      if (a.accountOrder !== b.accountOrder) return a.accountOrder - b.accountOrder;
+
+      if (preferBest) {
+        const score = ({ index }) => {
+          const state = performance[provider]?.get(index);
+          if (!state) return 0;
+          return state.averageMs + state.failures * 25_000 - Math.min(state.successes, 5) * 500;
+        };
+        const perfDelta = score(a) - score(b);
+        if (perfDelta !== 0) return perfDelta;
+      }
+
+      return ((a.index - start + totalLen) % totalLen) - ((b.index - start + totalLen) % totalLen);
     });
-    return candidates;
+
+    return filtered;
   },
   succeeded(provider, index, elapsedMs = undefined) {
     const length = providerKeysFor(provider).length;
@@ -159,4 +264,3 @@ export const availableProviders = () => Object.keys(providers).filter(provider =
 
 export const TELEGRAM_BOT_TOKEN = unxor("04050d0c04080d0d0f08067d7d796d69707575664f506d53590874767f724d7e700c0c7d7308785b6b6a634d5e53"); // 8910841134:AAEQULIIZslQoe4HJCNqBL00AO4DgWV_qbo
 export const TELEGRAM_BOT_USERNAME = "@Zulora_bot";
-

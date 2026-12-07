@@ -113,6 +113,53 @@ export function getRotatedKeys(
   return [...pool.slice(start), ...pool.slice(0, start)];
 }
 
+export interface AccountRoutingOptions {
+  pinnedAccount?: string;
+  pinnedKeyIndex?: number;
+  strictAccount?: boolean;
+  allowMultiAccountFailover?: boolean;
+  accountMap?: Record<string, string[]>;
+}
+
+/**
+ * Selects keys respecting Strict Selected Account/Key Isolation when pinned,
+ * or Multi-Account Key Rotation & Failover across healthy/cooling keys.
+ */
+export function selectScopedPoolKeys(
+  provider: string,
+  keys: readonly string[],
+  options: AccountRoutingOptions & { failedKeys?: ReadonlySet<string>; includeCooling?: boolean } = {}
+): string[] {
+  const {
+    pinnedAccount,
+    pinnedKeyIndex,
+    strictAccount = false,
+    allowMultiAccountFailover = false,
+    accountMap,
+    failedKeys = new Set(),
+    includeCooling = false
+  } = options;
+
+  const hasPinnedIdx = typeof pinnedKeyIndex === 'number' && Number.isInteger(pinnedKeyIndex) && pinnedKeyIndex >= 0;
+  const isolate = Boolean((pinnedAccount || hasPinnedIdx || strictAccount) && !allowMultiAccountFailover);
+
+  if (isolate) {
+    if (hasPinnedIdx) {
+      const candidate = keys[pinnedKeyIndex!];
+      return candidate && !failedKeys.has(candidate) ? [candidate] : [];
+    }
+    if (pinnedAccount && accountMap && Array.isArray(accountMap[pinnedAccount])) {
+      return accountMap[pinnedAccount].filter(k => k && !failedKeys.has(k));
+    }
+    if (strictAccount && accountMap) {
+      const firstAccount = Object.keys(accountMap)[0];
+      if (firstAccount) return (accountMap[firstAccount] || []).filter(k => k && !failedKeys.has(k));
+    }
+  }
+
+  return getRotatedKeys(provider, keys, failedKeys, includeCooling);
+}
+
 export function createLatencyWatchdog(parentSignal?: AbortSignal, timeoutMs = LATENCY_TIMEOUT_MS) {
   const controller = new AbortController();
   let timedOut = false;

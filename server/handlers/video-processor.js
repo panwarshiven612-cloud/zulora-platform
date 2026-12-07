@@ -77,7 +77,12 @@ export async function probeVideoMetadata(filePath) {
       const audioStream = (info.streams || []).find(s => s.codec_type === 'audio');
       const fpsParts = String(videoStream.avg_frame_rate || videoStream.r_frame_rate || '30/1').split('/');
       const fps = Number(fpsParts[1]) ? Number(fpsParts[0]) / Number(fpsParts[1]) : 30;
-      const duration = Number(info.format?.duration || videoStream.duration || 0);
+      const formatDuration = Number(info.format?.duration || 0);
+      const streamDuration = Number(videoStream.duration || 0);
+      // Prefer video stream duration when container audio/edit-list adds slight trailing padding
+      const duration = (formatDuration > 0 && streamDuration > 0 && streamDuration <= formatDuration && formatDuration - streamDuration <= 3)
+        ? streamDuration
+        : (formatDuration || streamDuration || 0);
       return {
         duration: Math.round(duration * 100) / 100,
         fps: Math.round((fps || 30) * 100) / 100,

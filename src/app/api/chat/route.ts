@@ -3,6 +3,7 @@ import {
   GROQ_KEYS, 
   OPENROUTER_KEYS, 
   getRotatedKeys,
+  selectScopedPoolKeys,
   markKeyFailure,
   recordKeySuccess,
   isKeyHealthy,
@@ -102,7 +103,17 @@ async function streamFromGemini(
   stats: StreamStats,
   systemInstruction?: string,
   maxOutputTokens: number = 16384,
-  options: { strictModel?: boolean; attachments?: any[]; timeoutMs?: number; enableWebSearch?: boolean } = {}
+  options: {
+    strictModel?: boolean;
+    attachments?: any[];
+    timeoutMs?: number;
+    enableWebSearch?: boolean;
+    pinnedAccount?: string;
+    pinnedKeyIndex?: number;
+    strictAccount?: boolean;
+    allowMultiAccountFailover?: boolean;
+    onResolved?: (info: { model: string; keyIndex: number }) => void;
+  } = {}
 ): Promise<boolean> {
   const effectiveMessages = stats.responseText 
     ? buildContinuationContext(messages, stats.responseText)
@@ -145,7 +156,13 @@ async function streamFromGemini(
     : normalizedTargetModel === 'gemini-3.5-flash-lite'
       ? ['gemini-3.5-flash-lite', 'gemini-3.8-flash']
       : ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
-  const rotatedKeys = getRotatedKeys('gemini', GEMINI_KEYS, new Set(), true).slice(0, 3);
+  const rotatedKeys = selectScopedPoolKeys('gemini', GEMINI_KEYS, {
+    pinnedAccount: options.pinnedAccount,
+    pinnedKeyIndex: options.pinnedKeyIndex,
+    strictAccount: options.strictAccount,
+    allowMultiAccountFailover: options.allowMultiAccountFailover,
+    includeCooling: true
+  });
   const timeoutMs = options.timeoutMs || (normalizedTargetModel === 'gemini-4-hydrogen' || normalizedTargetModel === 'gemini-3.8-flash' || inlineParts.length > 0 ? HIGH_EFFORT_TIMEOUT_MS : LATENCY_TIMEOUT_MS);
 
   for (const targetModel of candidateModels) {
@@ -452,7 +469,14 @@ export async function POST(req: Request) {
     return null;
   };
 
-  // Enforce strict daily quota for Zulora 4 Hydrogen (5/day Free, 20/day Pro)
+  const strictModelResolved = Boolean(strictModel);
+  const pinnedAccount = String((body as any).pinnedAccount || (body as any).accountId || req.headers.get('x-zulora-account') || '').trim() || undefined;
+  const rawPinnedKeyIndex = (body as any).pinnedKeyIndex ?? req.headers.get('x-zulora-key-index');
+  const pinnedKeyIndex = rawPinnedKeyIndex !== undefined && rawPinnedKeyIndex !== null && rawPinnedKeyIndex !== ''
+    ? Number(rawPinnedKeyIndex)
+    : undefined;
+  const strictAccount = Boolean((body as any).strictAccount || pinnedAccount || (pinnedKeyIndex !== undefined && Number.isInteger(pinnedKeyIndex)));
+  const allowMultiAccountFailover = !strictAccount || Boolean((body as any).allowMultiAccountFailover);
   if (isHydrogenModel(model)) {
     const uid = String((body as any).userId || '').trim();
     const planTier = String((body as any).planTier || 'free').trim();
@@ -658,16 +682,20 @@ export async function POST(req: Request) {
       // 1. Strict Primary Engine Dispatch
       if (provider === 'gemini') {
         streamed = await streamFromGemini(messages, model, controller, encoder, stats, effectiveSystemPrompt, finalTokenBudget, {
-          strictModel,
+          strictModel: strictModelResolved,
           attachments: bodyAttachments,
           timeoutMs,
+          pinnedAccount,
+          pinnedKeyIndex,
+          strictAccount,
+          allowMultiAccountFailover,
           enableWebSearch: wantsWebSearch && !searchSources.length && !hasAttachments && taskType !== 'coding',
           onResolved: ({ model: resolvedModel, keyIndex }) => {
             activeModel = resolvedModel;
             activeProvider = `Zulora Engine (Node #${keyIndex})`;
             emit('provider', { provider: activeProvider, model: activeModel });
           }
-        } as any);
+        });
       } else if (provider === 'groq') {
         const rotatedGroqKeys = getRotatedKeys('groq', GROQ_KEYS, new Set(), true);
         for (let kIdx = 0; kIdx < rotatedGroqKeys.length; kIdx += 1) {
@@ -713,7 +741,7 @@ export async function POST(req: Request) {
       }
 
       // 2. Intelligent Failover Waterfall with Token Continuity
-      if (!streamed) {
+      if (!streamed && !(strictAccount && !allowMultiAccountFailover)) {
         if (!stats.responseText) {
           emit('thinking', { status: 'reconnecting', message: 'Switching to next healthy model cluster...' });
         }

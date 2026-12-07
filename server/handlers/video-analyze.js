@@ -13,6 +13,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { verifyRequestUser, getTokenUsageStatus } from './ai.js';
 import { apiKeyPool } from './apiKeyPool.js';
+import { getAdminFirestoreSafe } from './firebaseAdmin.js';
+import { getUserPlanDetails } from './apiKeysStore.js';
 import {
   TIER_VIDEO_LIMIT_SECONDS,
   cacheVideoForFollowup,
@@ -34,6 +36,11 @@ function respond(res, status, payload) {
 
 async function resolveUserPlanTier(uid) {
   if (!uid) return 'free';
+  try {
+    const db = getAdminFirestoreSafe();
+    const details = await getUserPlanDetails(db, uid);
+    if (details?.planTier) return details.planTier;
+  } catch { /* fallback to REST token usage check below */ }
   try {
     const usage = await getTokenUsageStatus(uid);
     const tier = String(usage?.planTier || usage?.tier || 'free').toLowerCase();
@@ -189,6 +196,7 @@ export default async function handler(req, res) {
   try {
     const tier = await resolveUserPlanTier(uid);
     const maxAllowedSeconds = TIER_VIDEO_LIMIT_SECONDS[tier] || TIER_VIDEO_LIMIT_SECONDS.free;
+    const boundaryGraceSeconds = 0.5;
 
     if (!videoBuffer && videoUrl && /^https:\/\//i.test(videoUrl)) {
       emitProgress('Fetching uploaded video stream...', 10);
@@ -210,7 +218,7 @@ export default async function handler(req, res) {
       emitProgress('Probing video metadata...', 14);
       metadata = await probeVideoMetadata(tempVideoPath);
 
-      if (metadata.duration > maxAllowedSeconds) {
+      if (metadata.duration > maxAllowedSeconds + boundaryGraceSeconds) {
         const upgradeError = {
           error: `Video duration (${metadata.duration.toFixed(1)}s) exceeds your ${tier.toUpperCase()} plan limit of ${maxAllowedSeconds}s.`,
           upgradeRequired: tier === 'free',
@@ -240,7 +248,7 @@ export default async function handler(req, res) {
         height: Number(clientMeta.height) || 720,
         hasAudio: Boolean(clientMeta.hasAudio)
       };
-      if (metadata.duration > maxAllowedSeconds) {
+      if (metadata.duration > maxAllowedSeconds + boundaryGraceSeconds) {
         const upgradeError = {
           error: `Video duration (${metadata.duration.toFixed(1)}s) exceeds your ${tier.toUpperCase()} plan limit of ${maxAllowedSeconds}s.`,
           upgradeRequired: tier === 'free',

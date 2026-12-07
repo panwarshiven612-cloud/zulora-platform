@@ -9,9 +9,9 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import admin from 'firebase-admin';
 import { apiKeyPool } from './apiKeyPool.js';
 import { verifyRequestUser, verifyUserClaims } from './ai.js';
+import { FieldValue, getAdminFirestoreSafe, hasFirebaseAdminCredentials } from './firebaseAdmin.js';
 import { smartBrowse, formatBrowseContext } from '../../src/lib/search/webBrowserCore.js';
 import { webSearch } from '../../src/services/webSearch.js';
 
@@ -67,86 +67,8 @@ export const API_MODELS = Object.freeze({
 // Per-instance RPM sliding window supplemented by Firestore persistence when available
 const rpmBuckets = new Map();
 
-function stripWrappingQuotes(value) {
-  const s = String(value || '').trim();
-  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
-    return s.slice(1, -1).trim();
-  }
-  return s;
-}
-
-function parseServiceAccountBlob(rawValue) {
-  const raw = stripWrappingQuotes(rawValue);
-  if (!raw) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') return parsed;
-  } catch { /* try base64 JSON next */ }
-  if (!raw.startsWith('{') && !raw.includes('BEGIN PRIVATE KEY')) {
-    try {
-      const decoded = Buffer.from(raw, 'base64').toString('utf8');
-      const parsed = JSON.parse(decoded);
-      if (parsed && typeof parsed === 'object') return parsed;
-    } catch { /* ignore non-JSON */ }
-  }
-  return {};
-}
-
-export function resolveFirebaseAdminConfig() {
-  const rawBlob =
-    process.env.FIREBASE_SERVICE_ACCOUNT ||
-    process.env.FIREBASE_ADMIN_KEY ||
-    process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON ||
-    '';
-  const sa = parseServiceAccountBlob(rawBlob);
-  const projectId = stripWrappingQuotes(
-    process.env.FIREBASE_PROJECT_ID ||
-    process.env.VITE_FIREBASE_PROJECT_ID ||
-    sa.project_id ||
-    'zulora-al'
-  );
-  const clientEmail = stripWrappingQuotes(
-    process.env.FIREBASE_ADMIN_CLIENT_EMAIL ||
-    process.env.FIREBASE_CLIENT_EMAIL ||
-    sa.client_email ||
-    ''
-  );
-  const rawKey =
-    process.env.FIREBASE_ADMIN_PRIVATE_KEY ||
-    process.env.FIREBASE_PRIVATE_KEY ||
-    sa.private_key ||
-    (String(rawBlob).includes('BEGIN PRIVATE KEY') ? rawBlob : '');
-  const privateKey = stripWrappingQuotes(rawKey).replace(/\\n/g, '\n');
-  return { projectId, clientEmail, privateKey };
-}
-
 export function getAdminFirestore() {
-  try {
-    if (admin.apps.length > 0) {
-      return admin.app().firestore();
-    }
-    const { projectId, clientEmail, privateKey } = resolveFirebaseAdminConfig();
-    if (!clientEmail || !privateKey) {
-      throw Object.assign(
-        new Error('Server database credentials are not configured. Set FIREBASE_SERVICE_ACCOUNT or FIREBASE_ADMIN_CLIENT_EMAIL / FIREBASE_ADMIN_PRIVATE_KEY.'),
-        { status: 503, code: 'database_unavailable' }
-      );
-    }
-    const app = admin.initializeApp({
-      credential: admin.credential.cert({ projectId, clientEmail, privateKey }),
-      projectId
-    });
-    return app.firestore();
-  } catch (err) {
-    if (err?.code === 'app/duplicate-app' || String(err?.message || '').includes('already exists')) {
-      return admin.app().firestore();
-    }
-    if (err?.status) throw err;
-    throw Object.assign(
-      new Error(`Database initialization failed: ${err?.message || 'Unknown error'}`),
-      { status: 503, code: 'database_unavailable' }
-    );
-  }
+  return getAdminFirestoreSafe();
 }
 
 export function hashApiKey(rawKey) {
@@ -199,26 +121,38 @@ export function checkAndRecordRpm(uid, modelId, limitPerMinute) {
 }
 
 export async function listUserApiKeysAndUsage(uid, callerFallback = null) {
-  const db = getAdminFirestore();
   const dateKey = todayUtcDate();
+  const fallbackPlan = {
+    uid,
+    email: callerFallback?.email || '',
+    displayName: callerFallback?.displayName || '',
+    planTier: 'free',
+    isPro: false,
+    proActivatedAt: null,
+    proExpiresAt: null,
+    proDurationDays: 0
+  };
+  if (!hasFirebaseAdminCredentials()) {
+    return {
+      keys: [],
+      usage: { byModel: {}, requests: 0, totalTokens: 0, searches: 0, bonusTokens: 0 },
+      dateKey,
+      plan: fallbackPlan,
+      degraded: true,
+      warning: 'Developer API key database credentials are not configured on this server.'
+    };
+  }
+  const db = getAdminFirestore();
   const [keysSnap, usageSnap, plan] = await Promise.all([
-    db.collection('api_keys').where('uid', '==', uid).get(),
-    db.collection('api_key_usage').doc(`${uid}_${dateKey}`).get(),
-    getUserPlanDetails(db, uid).catch(() => ({
-      uid,
-      email: callerFallback?.email || '',
-      displayName: callerFallback?.displayName || '',
-      planTier: 'free',
-      isPro: false,
-      proActivatedAt: null,
-      proExpiresAt: null,
-      proDurationDays: 0
-    }))
+    db.collection('api_keys').where('uid', '==', uid).get().catch(() => ({ docs: [] })),
+    db.collection('api_key_usage').doc(`${uid}_${dateKey}`).get().catch(() => null),
+    getUserPlanDetails(db, uid).catch(() => fallbackPlan)
   ]);
 
-  const keys = keysSnap.docs
+  const rawDocs = Array.isArray(keysSnap?.docs) ? keysSnap.docs : [];
+  const keys = rawDocs
     .map(docSnap => {
-      const d = docSnap.data() || {};
+      const d = docSnap?.data?.() || {};
       return {
         id: docSnap.id,
         label: String(d.label || 'Default Key'),
@@ -236,7 +170,7 @@ export async function listUserApiKeysAndUsage(uid, callerFallback = null) {
     })
     .sort((a, b) => b.createdAt - a.createdAt);
 
-  const usage = usageSnap.exists ? usageSnap.data() || {} : {};
+  const usage = usageSnap?.exists ? (usageSnap.data?.() || {}) : {};
   return { keys, usage, dateKey, plan };
 }
 
@@ -375,8 +309,12 @@ export async function getAdminGatewayOverview() {
     db.collection('users').limit(250).get().catch(() => ({ docs: [] }))
   ]);
 
+  const keyDocs = Array.isArray(keysSnap?.docs) ? keysSnap.docs : [];
+  const usageDocs = Array.isArray(usageSnap?.docs) ? usageSnap.docs : [];
+  const userDocs = Array.isArray(usersSnap?.docs) ? usersSnap.docs : [];
+
   const usersByUid = new Map();
-  usersSnap.docs.forEach(d => usersByUid.set(d.id, d.data() || {}));
+  userDocs.forEach(d => usersByUid.set(d.id, d.data?.() || {}));
 
   const usageByUid = new Map();
   let requestsToday = 0;
@@ -384,8 +322,8 @@ export async function getAdminGatewayOverview() {
   let outputTokensToday = 0;
   let searchesToday = 0;
 
-  usageSnap.docs.forEach(d => {
-    const u = d.data() || {};
+  usageDocs.forEach(d => {
+    const u = d.data?.() || {};
     if (u.uid) usageByUid.set(u.uid, u);
     requestsToday += Number(u.requests || 0);
     inputTokensToday += Number(u.inputTokens || 0);
@@ -393,7 +331,7 @@ export async function getAdminGatewayOverview() {
     searchesToday += Number(u.searches || 0);
   });
 
-  const keys = keysSnap.docs.map(d => {
+  const keys = keyDocs.map(d => {
     const k = d.data() || {};
     const profile = usersByUid.get(k.uid) || {};
     const tierRaw = String(profile.planTier || profile.tier || k.planTier || (profile.isPro ? 'pro' : 'free')).toLowerCase();
@@ -499,7 +437,7 @@ export async function adminMutateKey(action, { keyId, uid, bonusTokens = 100_000
     await db.collection('api_key_usage').doc(`${uid}_${dateKey}`).set({
       uid,
       dateKey,
-      bonusTokens: admin.firestore.FieldValue.increment(Number(bonusTokens) || 100_000),
+      bonusTokens: FieldValue.increment(Number(bonusTokens) || 100_000),
       updatedAt: Date.now()
     }, { merge: true });
     return { ok: true };
@@ -750,7 +688,7 @@ export async function recordGatewayUsage(ctx, usage) {
   const inTok = Math.max(0, Number(usage.promptTokens || 0));
   const outTok = Math.max(0, Number(usage.completionTokens || 0));
   const totTok = Math.max(inTok + outTok, Number(usage.totalTokens || 0));
-  const inc = admin.firestore.FieldValue.increment;
+  const inc = FieldValue.increment;
 
   await Promise.allSettled([
     usageRef.set({
