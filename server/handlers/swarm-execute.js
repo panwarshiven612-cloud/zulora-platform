@@ -31,11 +31,13 @@ const ROSTER = [
   { id: 'ui_art_director', name: 'UI/UX Visual Director', role: 'Pearl & Azure Design System', phase: 1 },
   { id: 'shader_3d_engineer', name: '3D Graphics & Shader Eng', role: 'Three.js PBR, Lights & Shadows', phase: 2, proOnly: true },
   { id: 'physics_specialist', name: 'Physics & Simulation Eng', role: 'Delta-Time Collision & AI Loops', phase: 2, proOnly: true },
+  { id: 'gameplay_ai_designer', name: 'Gameplay & Level Designer', role: 'Progression, Waves & Scoring', phase: 2, proOnly: true },
   { id: 'motion_director', name: 'Animation & Motion Director', role: '60fps Canvas, SVG & Timelines', phase: 2, proOnly: true },
   { id: 'frontend_engineer', name: 'Core Frontend Engineer', role: 'Complete Runnable HTML/CSS/JS', phase: 2 },
   { id: 'audio_synthesizer', name: 'Audio & SFX Synthesizer', role: 'Procedural Web Audio FX', phase: 2 },
   { id: 'perf_optimizer', name: 'Performance & Input Eng', role: 'Mobile Touch, Resize & DPI', phase: 2, proOnly: true },
   { id: 'cross_critic', name: 'Cross-Agent Critic', role: 'Spec Audit & Refinement Trigger', phase: 3 },
+  { id: 'accessibility_seo_auditor', name: 'A11y & Responsive Auditor', role: 'Contrast, Focus & SEO Guard', phase: 3 },
   { id: 'qa_debugger', name: 'Autonomous QA Debugger', role: 'Syntax, DOM & Loop Verification', phase: 3, proOnly: true },
   { id: 'final_packager', name: 'Final Packager & Presenter', role: 'Artifact Bundle & Summary', phase: 4 }
 ];
@@ -446,6 +448,7 @@ export default async function handler(req, res) {
       if (isPro) {
         pushAgent('shader_3d_engineer', 'running', 'Configuring materials & lighting...');
         pushAgent('physics_specialist', 'running', 'Wiring simulation & collision loop...');
+        pushAgent('gameplay_ai_designer', 'running', 'Balancing waves, progression & HUD...');
         pushAgent('motion_director', 'running', 'Adding 60fps motion controls...');
         pushAgent('perf_optimizer', 'running', 'Enabling mobile touch & DPI resize...');
       }
@@ -504,6 +507,7 @@ export default async function handler(req, res) {
       if (isPro) {
         pushAgent('shader_3d_engineer', 'done', 'Visuals & shaders ready');
         pushAgent('physics_specialist', 'done', 'Simulation loop ready');
+        pushAgent('gameplay_ai_designer', 'done', 'Gameplay progression balanced');
         pushAgent('motion_director', 'done', '60fps animation wired');
         pushAgent('perf_optimizer', 'done', 'Responsive controls ready');
       }
@@ -516,6 +520,7 @@ export default async function handler(req, res) {
 
     // ── PHASE 3: Autonomous Critique & QA Verification Loop ─────────────────────────────────
     pushAgent('cross_critic', 'running', 'Running QA & acceptance audit...');
+    pushAgent('accessibility_seo_auditor', 'running', 'Auditing contrast, focus & responsiveness...');
     if (isPro) pushAgent('qa_debugger', 'running', 'Checking syntax, closure & controls...');
 
     let qa = runStaticQaChecks(artifactCode, domain);

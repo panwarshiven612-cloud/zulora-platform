@@ -27,6 +27,16 @@ export interface VideoClientFrame {
   base64: string;
 }
 
+export interface VideoHighlightSegment {
+  title: string;
+  startSec: number;
+  endSec: number;
+  startTime: string;
+  endTime: string;
+  score?: number;
+  reason?: string;
+}
+
 export interface VideoAnalysisResponse {
   ok: boolean;
   cacheId: string;
@@ -38,6 +48,7 @@ export interface VideoAnalysisResponse {
   sceneChangeCount: number;
   contactSheets: string[];
   frames?: Array<{ timestamp?: string; timestampSec?: number; mimeType?: string; dataUrl?: string; base64?: string }>;
+  highlights?: VideoHighlightSegment[];
   transcript: {
     hasSpeech: boolean;
     transcriptText: string;
@@ -395,9 +406,31 @@ export async function analyzeUploadedVideo(
   }
 
   const requestTimeoutController = new AbortController();
-  const timeoutTimer = typeof window !== 'undefined'
-    ? window.setTimeout(() => requestTimeoutController.abort(new Error('Video analysis timed out after 65s.')), 65_000)
-    : null;
+  const IDLE_TIMEOUT_MS = 45_000;
+  const MAX_CEILING_MS = 115_000;
+  let idleTimer: number | null = null;
+  let ceilingTimer: number | null = null;
+  const clearWatchdogs = () => {
+    if (idleTimer !== null && typeof window !== 'undefined') window.clearTimeout(idleTimer);
+    if (ceilingTimer !== null && typeof window !== 'undefined') window.clearTimeout(ceilingTimer);
+    idleTimer = null;
+    ceilingTimer = null;
+  };
+  const touchWatchdog = () => {
+    if (typeof window === 'undefined') return;
+    if (idleTimer !== null) window.clearTimeout(idleTimer);
+    idleTimer = window.setTimeout(
+      () => requestTimeoutController.abort(new Error('Video analysis stalled waiting for server progress. Please retry.')),
+      IDLE_TIMEOUT_MS
+    );
+  };
+  if (typeof window !== 'undefined') {
+    touchWatchdog();
+    ceilingTimer = window.setTimeout(
+      () => requestTimeoutController.abort(new Error('Video analysis reached maximum duration limit. Please retry with a slightly shorter clip.')),
+      MAX_CEILING_MS
+    );
+  }
   const onParentSignalAbort = () => requestTimeoutController.abort(signal?.reason);
   if (signal?.aborted) requestTimeoutController.abort(signal.reason);
   else signal?.addEventListener('abort', onParentSignalAbort, { once: true });
@@ -414,14 +447,14 @@ export async function analyzeUploadedVideo(
       body: JSON.stringify(requestPayload)
     });
   } catch (err: any) {
-    if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+    clearWatchdogs();
     signal?.removeEventListener('abort', onParentSignalAbort);
     if (signal?.aborted) throw err;
     throw new Error(err?.message || 'Video analysis timed out or lost connection. Please retry.');
   }
 
   if (res.status === 413) {
-    if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+    clearWatchdogs();
     signal?.removeEventListener('abort', onParentSignalAbort);
     throw Object.assign(
       new Error('Video payload was too large for direct upload. Please retry or trim to a shorter clip.'),
@@ -431,7 +464,7 @@ export async function analyzeUploadedVideo(
 
   const ctype = res.headers.get('content-type') || '';
   if (!ctype.includes('text/event-stream') || !res.body) {
-    if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+    clearWatchdogs();
     signal?.removeEventListener('abort', onParentSignalAbort);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), data);
@@ -445,6 +478,7 @@ export async function analyzeUploadedVideo(
   try {
     while (true) {
       const { value, done } = await reader.read();
+      if (value?.byteLength) touchWatchdog();
       buf += decoder.decode(value || new Uint8Array(), { stream: !done });
       const frames = buf.split(/\r?\n\r?\n/);
       buf = frames.pop() || '';
@@ -453,19 +487,115 @@ export async function analyzeUploadedVideo(
         const raw = frame.split(/\r?\n/).filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('\n');
         if (!raw) continue;
         const parsed = JSON.parse(raw);
-        if (evt === 'progress') onProgress?.(parsed.stage, parsed.percent);
+        if (evt === 'progress') {
+          touchWatchdog();
+          onProgress?.(parsed.stage, parsed.percent);
+        }
         if (evt === 'error') throw Object.assign(new Error(parsed.error || 'Video analysis failed.'), parsed);
         if (evt === 'done') finalData = parsed;
       }
       if (done) break;
     }
   } finally {
-    if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+    clearWatchdogs();
     signal?.removeEventListener('abort', onParentSignalAbort);
     try { reader.releaseLock(); } catch { /* ignore */ }
   }
   if (!finalData) throw new Error('Video analysis stream ended unexpectedly.');
   return finalData;
+}
+
+/**
+ * In-browser highlight clipper fallback using HTMLVideoElement + MediaRecorder.
+ * Captures both canvas frames and live audio (when captureStream is available) between startSec..endSec.
+ */
+export async function trimVideoInBrowser(
+  file: File | Blob,
+  startSec: number,
+  endSec: number,
+  onProgress?: (percent: number) => void
+): Promise<Blob> {
+  if (typeof document === 'undefined' || typeof MediaRecorder === 'undefined') {
+    throw new Error('Browser clip recorder is not supported on this device.');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  video.src = objectUrl;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      video.onloadedmetadata = () => resolve();
+      video.onerror = () => reject(new Error('Could not decode local video for trimming.'));
+    });
+
+    const duration = Math.max(0.5, Number(video.duration) || 10);
+    const clampedStart = Math.max(0, Math.min(startSec, duration - 0.5));
+    const clampedEnd = Math.max(clampedStart + 0.5, Math.min(endSec, duration));
+    const span = clampedEnd - clampedStart;
+
+    const maxW = Math.min(1280, video.videoWidth || 1280);
+    const scale = maxW / (video.videoWidth || 1280);
+    const canvas = document.createElement('canvas');
+    canvas.width = maxW;
+    canvas.height = Math.max(2, Math.round((video.videoHeight || 720) * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D context unavailable.');
+
+    const stream = canvas.captureStream(30);
+    try {
+      const vStream = (video as any).captureStream?.() || (video as any).mozCaptureStream?.();
+      if (vStream) {
+        vStream.getAudioTracks().forEach((track: MediaStreamTrack) => stream.addTrack(track));
+      }
+    } catch { /* audio capture optional */ }
+
+    const mimeType = MediaRecorder.isTypeSupported('video/mp4')
+      ? 'video/mp4'
+      : MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : 'video/webm';
+    const recorder = new MediaRecorder(stream, { mimeType });
+    const chunks: BlobPart[] = [];
+    recorder.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data); };
+
+    video.currentTime = clampedStart;
+    await new Promise<void>(resolve => {
+      video.onseeked = () => resolve();
+    });
+
+    const recordedPromise = new Promise<Blob>(resolve => {
+      recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
+    });
+
+    recorder.start(250);
+    video.muted = false;
+    await video.play().catch(() => { video.muted = true; return video.play(); });
+
+    let rafId = 0;
+    const pump = () => {
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const elapsed = Math.max(0, video.currentTime - clampedStart);
+      onProgress?.(Math.min(99, Math.round((elapsed / span) * 100)));
+      if (video.currentTime >= clampedEnd || video.ended) {
+        video.pause();
+        recorder.stop();
+        return;
+      }
+      rafId = requestAnimationFrame(pump);
+    };
+    rafId = requestAnimationFrame(pump);
+
+    const blob = await recordedPromise;
+    cancelAnimationFrame(rafId);
+    onProgress?.(100);
+    return blob;
+  } finally {
+    try { video.pause(); } catch { /* ignore */ }
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export async function inspectVideoRange(

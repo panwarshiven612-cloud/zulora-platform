@@ -131,6 +131,15 @@ export const Dashboard = ({
     }
   }, [initialTab]);
 
+  useEffect(() => {
+    const switchToChat = () => {
+      setActiveTab('chat');
+      if (onNavigate) onNavigate('/dashboard');
+    };
+    window.addEventListener('zulora-insert-studio-image', switchToChat);
+    return () => window.removeEventListener('zulora-insert-studio-image', switchToChat);
+  }, [onNavigate]);
+
   // Load / Restore active chat session — with full defensive guards
   useEffect(() => {
     if (!currentUser?.uid) return;

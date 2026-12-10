@@ -8,8 +8,11 @@ import {
   adminMutateKey,
   createUserApiKey,
   deleteUserApiKey,
+  dispatchUserWebhookAlert,
   getAdminGatewayOverview,
   listUserApiKeysAndUsage,
+  listUserGatewayConsoleExtras,
+  saveUserWebhookConfig,
   stopUserApiKey,
   verifyCallerUser
 } from './apiKeysStore.js';
@@ -64,8 +67,11 @@ export default async function handler(req, res) {
     }
 
     if (req.method === 'GET') {
-      const data = await listUserApiKeysAndUsage(caller.uid, caller);
-      return respond(res, 200, { ok: true, ...data });
+      const [data, extras] = await Promise.all([
+        listUserApiKeysAndUsage(caller.uid, caller),
+        listUserGatewayConsoleExtras(caller.uid).catch(() => ({ logs: [], webhooks: {}, billingHistory: [] }))
+      ]);
+      return respond(res, 200, { ok: true, ...data, ...extras });
     }
 
     if (req.method === 'POST') {
@@ -77,6 +83,14 @@ export default async function handler(req, res) {
       if (action === 'stop') {
         const out = await stopUserApiKey(caller.uid, String(body.keyId || ''));
         return respond(res, 200, out);
+      }
+      if (action === 'save-webhooks') {
+        const saved = await saveUserWebhookConfig(caller.uid, body.webhooks || body);
+        return respond(res, 200, { ok: true, webhooks: saved });
+      }
+      if (action === 'test-webhook') {
+        const result = await dispatchUserWebhookAlert(caller.uid, 'test_alert', { message: 'Zulora Developer Console webhook connectivity test.' });
+        return respond(res, 200, { ok: true, result });
       }
       const created = await createUserApiKey(caller.uid, caller.email, caller.displayName, body.label);
       return respond(res, 201, { ok: true, ...created });

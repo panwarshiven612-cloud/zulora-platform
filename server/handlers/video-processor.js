@@ -131,38 +131,39 @@ export async function extractFramesAndContactSheets(filePath, metadata, workDir)
   const fps = resolveAdaptiveFps(metadata.duration);
   const scaleFilter = "scale='if(gte(iw,ih),min(1024,iw),-2)':'if(gte(ih,iw),min(1024,ih),-2)'";
 
-  // 1. Extract cached high-res individual frames for follow-up get_frames()
+  // 1. Create folders first
   const rawFramesDir = join(workDir, 'frames');
-  await runBinary('node', ['-e', `require('fs').mkdirSync(${JSON.stringify(rawFramesDir)}, { recursive: true })`], 5_000).catch(() => {});
-  const { mkdir } = await import('node:fs/promises');
-  await mkdir(rawFramesDir, { recursive: true });
-
-  await runBinary(ffmpegPath, [
-    '-hide_banner', '-loglevel', 'error', '-y', '-i', filePath,
-    '-vf', `fps=${fps},${scaleFilter}`,
-    '-q:v', '3',
-    join(rawFramesDir, 'frame_%04d.jpg')
-  ], 60_000);
-
-  // 2. Scene-change keyframes (select='gt(scene,0.3)')
   const sceneDir = join(workDir, 'scenes');
-  await mkdir(sceneDir, { recursive: true });
-  await runBinary(ffmpegPath, [
-    '-hide_banner', '-loglevel', 'error', '-y', '-i', filePath,
-    '-vf', `select='gt(scene,0.3)',${scaleFilter}`,
-    '-vsync', 'vfr', '-frames:v', '24', '-q:v', '3',
-    join(sceneDir, 'scene_%04d.jpg')
-  ], 45_000).catch(() => {});
-
-  // 3. Generate 4x4 grid contact sheet(s) with burned-in MM:SS timestamps
   const sheetsDir = join(workDir, 'sheets');
-  await mkdir(sheetsDir, { recursive: true });
+  const { mkdir } = await import('node:fs/promises');
+  await Promise.all([
+    mkdir(rawFramesDir, { recursive: true }),
+    mkdir(sceneDir, { recursive: true }),
+    mkdir(sheetsDir, { recursive: true })
+  ]);
+
   const sheetVf = `fps=${fps},scale=384:-2,drawtext=text='%{pts\\:gmtime\\:0\\:%M\\\\:%S}':x=8:y=8:fontsize=20:fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=4,tile=4x4`;
-  await runBinary(ffmpegPath, [
-    '-hide_banner', '-loglevel', 'error', '-y', '-i', filePath,
-    '-vf', sheetVf, '-q:v', '3',
-    join(sheetsDir, 'sheet_%03d.jpg')
-  ], 60_000);
+
+  // Run frame extraction, scene keyframe extraction, and contact sheets concurrently for fast 50-60s clips
+  await Promise.all([
+    runBinary(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error', '-y', '-i', filePath,
+      '-vf', `fps=${fps},${scaleFilter}`,
+      '-frames:v', '60', '-q:v', '3',
+      join(rawFramesDir, 'frame_%04d.jpg')
+    ], 45_000),
+    runBinary(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error', '-y', '-i', filePath,
+      '-vf', `select='gt(scene,0.3)',${scaleFilter}`,
+      '-vsync', 'vfr', '-frames:v', '16', '-q:v', '3',
+      join(sceneDir, 'scene_%04d.jpg')
+    ], 35_000).catch(() => {}),
+    runBinary(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error', '-y', '-i', filePath,
+      '-vf', sheetVf, '-frames:v', '4', '-q:v', '3',
+      join(sheetsDir, 'sheet_%03d.jpg')
+    ], 45_000)
+  ]);
 
   const frameNames = (await readdir(rawFramesDir)).filter(f => f.endsWith('.jpg')).sort();
   const sceneNames = (await readdir(sceneDir)).filter(f => f.endsWith('.jpg')).sort();

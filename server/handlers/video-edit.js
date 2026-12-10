@@ -144,7 +144,15 @@ export default async function handler(req, res) {
       return respond(res, 403, { error: `Video exceeds ${maxSec}s ${tier} plan limit.`, upgradeRequired: tier === 'free' });
     }
 
-    const plan = parseVideoEditInstructions(instruction, body);
+    const plan = body.action === 'trim'
+      ? {
+          filters: [],
+          speed: 1,
+          captionText: '',
+          startSec: Math.max(0, Number(body.startSec) || 0),
+          endSec: Number(body.endSec) > Number(body.startSec || 0) ? Number(body.endSec) : null
+        }
+      : parseVideoEditInstructions(instruction, body);
     const vf = [...plan.filters];
     if (plan.speed !== 1) vf.push(`setpts=${(1 / plan.speed).toFixed(4)}*PTS`);
     if (plan.captionText) {

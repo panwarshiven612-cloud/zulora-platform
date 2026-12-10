@@ -14,7 +14,8 @@ import {
   Sliders, 
   ExternalLink,
   ChevronDown,
-  Image as ImageIcon
+  Image as ImageIcon,
+  MessageSquare
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { aiRouter } from '../services/aiRouter';
@@ -188,6 +189,17 @@ export const ImageGenerator = () => {
     } catch (e) {
       console.error('Image download failed:', e.message);
     }
+  };
+
+  const handleSendToChat = (item) => {
+    if (!item?.url || typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent('zulora-insert-studio-image', {
+      detail: { url: item.url, prompt: item.prompt, style: item.style }
+    }));
+    window.dispatchEvent(new CustomEvent('zulora-toast', {
+      detail: { title: 'Sent to Chat', message: 'Image inserted into active Zulora Chat conversation.' }
+    }));
+    setLightboxImage(null);
   };
 
   return (
@@ -449,6 +461,13 @@ export const ImageGenerator = () => {
                       <Download className="w-4 h-4" />
                     </button>
                     <button
+                      onClick={() => handleSendToChat(item)}
+                      className="p-2 rounded-xl bg-sky-500/80 hover:bg-sky-500 text-white backdrop-blur-md"
+                      title="Use in Chat"
+                    >
+                      <MessageSquare className="w-4 h-4" />
+                    </button>
+                    <button
                       onClick={() => handleCopyPrompt(item.prompt, item.id)}
                       className="p-2 rounded-xl bg-white/20 hover:bg-white/30 text-white backdrop-blur-md"
                       title="Copy prompt"
@@ -525,6 +544,13 @@ export const ImageGenerator = () => {
                 >
                   {copiedPromptId === 'lightbox' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                   <span>Copy Prompt</span>
+                </button>
+                <button
+                  onClick={() => handleSendToChat(lightboxImage)}
+                  className="px-4 py-2 rounded-xl border border-sky-500/40 bg-sky-500/20 hover:bg-sky-500/30 text-xs font-bold text-sky-300 flex items-center gap-1.5 transition-colors"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>Send to Chat</span>
                 </button>
                 <button
                   onClick={() => handleDownload(lightboxImage.url, `zulora_${lightboxImage.id}`)}

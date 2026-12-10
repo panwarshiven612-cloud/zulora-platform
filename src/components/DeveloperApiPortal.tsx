@@ -2,11 +2,15 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Bell,
+  BookOpen,
   Check,
   Code2,
   Copy,
+  CreditCard,
   Globe,
   KeyRound,
+  Layers,
   PauseCircle,
   PlayCircle,
   Plus,
@@ -17,6 +21,16 @@ import {
   Trash2,
   Zap
 } from 'lucide-react';
+import {
+  ApiDocsPanel,
+  ApiLogsPanel,
+  BillingHistoryItem,
+  GatewayLogItem,
+  ModelsEndpointsPanel,
+  PlanBillingPanel,
+  WebhookConfig,
+  WebhooksAlertsPanel
+} from './developer/DeveloperConsoleTabs';
 import { useAuth } from '../context/AuthContext';
 import {
   ApiKeyListResponse,
@@ -44,6 +58,18 @@ export default function DeveloperApiPortal() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [snippetTab, setSnippetTab] = useState<'curl' | 'fetch' | 'openai'>('curl');
   const [snippetModel, setSnippetModel] = useState<ZuloraPublicModelId>('zulora-3.5-flash-lite');
+  const [consoleTab, setConsoleTab] = useState<'keys' | 'logs' | 'docs' | 'billing' | 'models' | 'webhooks'>('keys');
+  const [consoleLogs, setConsoleLogs] = useState<GatewayLogItem[]>([]);
+  const [billingHistory, setBillingHistory] = useState<BillingHistoryItem[]>([]);
+  const [webhookCfg, setWebhookCfg] = useState<WebhookConfig>({
+    webhookUrl: '',
+    quotaAlertEnabled: true,
+    quotaThresholdPercent: 80,
+    failureAlertEnabled: true,
+    revocationAlertEnabled: true,
+    spikeAlertEnabled: true,
+    spikeThresholdPerHour: 120
+  });
 
   const getToken = useCallback(async () => {
     if (!currentUser) return null;
@@ -86,6 +112,11 @@ export default function DeveloperApiPortal() {
       });
       const json = await parseApiResponse(res, 'Failed to load API keys');
       setData(json);
+      if (Array.isArray(json.logs)) setConsoleLogs(json.logs);
+      if (Array.isArray(json.billingHistory)) setBillingHistory(json.billingHistory);
+      if (json.webhooks && typeof json.webhooks === 'object') {
+        setWebhookCfg(prev => ({ ...prev, ...json.webhooks }));
+      }
     } catch (err: any) {
       setError(err?.message || 'Unable to fetch developer API keys');
     } finally {
@@ -337,6 +368,96 @@ console.log(completion.choices[0].message.content);`;
             <span>{error}</span>
           </div>
         )}
+
+        {/* Developer Console Module Navigation */}
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200/80 bg-white/85 p-1.5 shadow-xs backdrop-blur-xl dark:border-slate-800 dark:bg-slate-900/80">
+          {[
+            { id: 'keys', label: 'API Keys & Usage', icon: KeyRound },
+            { id: 'logs', label: 'API Logs', icon: Activity },
+            { id: 'docs', label: 'Documentation', icon: BookOpen },
+            { id: 'billing', label: 'Plan & Billing', icon: CreditCard },
+            { id: 'models', label: 'Models & Endpoints', icon: Layers },
+            { id: 'webhooks', label: 'Webhooks & Alerts', icon: Bell }
+          ].map(tab => {
+            const Icon = tab.icon;
+            const active = consoleTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setConsoleTab(tab.id as any)}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                  active
+                    ? 'bg-gradient-to-r from-sky-500 to-indigo-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {consoleTab === 'logs' && (
+          <ApiLogsPanel logs={consoleLogs} onRefresh={fetchKeys} refreshing={loading} />
+        )}
+
+        {consoleTab === 'docs' && (
+          <ApiDocsPanel
+            selectedModel={snippetModel}
+            apiKeyHint={revealedSecret?.key || ''}
+          />
+        )}
+
+        {consoleTab === 'billing' && (
+          <PlanBillingPanel
+            planIsPro={planIsPro}
+            usage={data?.usage}
+            billingHistory={billingHistory}
+            onUpgrade={() => (setIsPricingModalOpen as unknown as (open: boolean) => void)?.(true)}
+          />
+        )}
+
+        {consoleTab === 'models' && (
+          <ModelsEndpointsPanel
+            planIsPro={planIsPro}
+            selectedModel={snippetModel}
+            onSelectModel={m => {
+              setSnippetModel(m);
+              setConsoleTab('docs');
+            }}
+          />
+        )}
+
+        {consoleTab === 'webhooks' && (
+          <WebhooksAlertsPanel
+            key={String(webhookCfg.updatedAt || 'init')}
+            initialConfig={webhookCfg}
+            onSave={async nextCfg => {
+              const token = await getToken();
+              const res = await fetch('/api/api-keys', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({ action: 'save-webhooks', webhooks: nextCfg })
+              });
+              const json = await parseApiResponse(res, 'Failed to save webhook configuration');
+              if (json.webhooks) setWebhookCfg(json.webhooks);
+            }}
+            onTest={async () => {
+              const token = await getToken();
+              const res = await fetch('/api/api-keys', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({ action: 'test-webhook' })
+              });
+              await parseApiResponse(res, 'Failed to dispatch test webhook');
+            }}
+          />
+        )}
+
+        {consoleTab === 'keys' && (
+        <>
 
         {/* Revealed 1-Time API Secret */}
         {revealedSecret && (
@@ -702,6 +823,8 @@ console.log(completion.choices[0].message.content);`;
             </div>
           </div>
         </div>
+        </>
+        )}
       </div>
     </div>
   );

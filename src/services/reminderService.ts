@@ -16,6 +16,8 @@ export interface ZuloraReminder {
   triggerAt: number;
   createdAt: number;
   kind: 'timer' | 'alarm' | 'reminder';
+  daily?: boolean;
+  enabled?: boolean;
   fired?: boolean;
 }
 
@@ -87,11 +89,13 @@ export async function fireReminderNotification(reminder: ZuloraReminder) {
  * - "Remind me at 6 PM to test Zulora ads"
  * - "Set an alarm for 07:30 AM"
  */
-export function parseReminderRequest(prompt: string, now = Date.now()): { label: string; triggerAt: number; kind: 'timer' | 'alarm' | 'reminder' } | null {
+export function parseReminderRequest(prompt: string, now = Date.now()): { label: string; triggerAt: number; kind: 'timer' | 'alarm' | 'reminder'; daily?: boolean } | null {
   const text = String(prompt || '').trim();
   if (!/\b(?:remind\s+me|set\s+(?:a|an)?\s*(?:timer|alarm|reminder)|wake\s+me\s+up)\b/i.test(text)) {
     return null;
   }
+
+  const daily = /\b(?:every\s+day|daily|each\s+morning|every\s+morning|every\s+night)\b/i.test(text);
 
   // Relative duration: "in 5 minutes", "for 45 seconds", "in 2 hours"
   const relMatch = text.match(/\b(?:in|for)\s+(\d+(?:\.\d+)?)\s*(sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?)\b/i);
@@ -105,7 +109,8 @@ export function parseReminderRequest(prompt: string, now = Date.now()): { label:
     return {
       label: afterMatch || `${relMatch[1]} ${relMatch[2]} ${kind}`,
       triggerAt: now + ms,
-      kind
+      kind,
+      daily: false
     };
   }
 
@@ -124,38 +129,77 @@ export function parseReminderRequest(prompt: string, now = Date.now()): { label:
     if (target.getTime() <= now) {
       target.setDate(target.getDate() + 1);
     }
-    const afterClock = text.slice((clockMatch.index || 0) + clockMatch[0].length).replace(/^\s*(?:to|about|that)\s+/i, '').trim();
+    const afterClock = text.slice((clockMatch.index || 0) + clockMatch[0].length).replace(/^\s*(?:to|about|that|every\s+day|daily)\s+/i, '').trim();
     const kind = /\balarm\b/i.test(text) ? 'alarm' : 'reminder';
     return {
       label: afterClock || `${kind === 'alarm' ? 'Alarm' : 'Reminder'} for ${target.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
       triggerAt: target.getTime(),
-      kind
+      kind,
+      daily
     };
   }
 
   return null;
 }
 
+export function parseReminderRequestPublic(prompt: string, now = Date.now()) {
+  return parseReminderRequest(prompt, now);
+}
+
+function saveLocalReminders(uid: string | undefined, items: ZuloraReminder[]) {
+  try {
+    localStorage.setItem(`${LOCAL_KEY_PREFIX}${uid || 'guest'}`, JSON.stringify(items.slice(0, 40)));
+  } catch { /* ignored */ }
+}
+
+function readLocalReminders(uid: string | undefined): ZuloraReminder[] {
+  try {
+    return JSON.parse(localStorage.getItem(`${LOCAL_KEY_PREFIX}${uid || 'guest'}`) || '[]');
+  } catch {
+    return [];
+  }
+}
+
 function scheduleTimeout(reminder: ZuloraReminder, uid?: string) {
-  if (typeof window === 'undefined' || reminder.fired) return;
+  if (typeof window === 'undefined' || reminder.enabled === false) return;
+  if (reminder.fired && !reminder.daily) return;
   const existing = activeTimeouts.get(reminder.id);
   if (existing) window.clearTimeout(existing);
-  const delay = Math.max(0, reminder.triggerAt - Date.now());
+  const now = Date.now();
+  let nextTrigger = Number(reminder.triggerAt) || now;
+  while (reminder.daily && nextTrigger <= now) {
+    nextTrigger += 86_400_000;
+  }
+  const delay = Math.max(0, nextTrigger - now);
   if (delay > 24 * 60 * 60 * 1000) return; // avoid 32-bit setTimeout overflow
   const timerId = window.setTimeout(async () => {
     activeTimeouts.delete(reminder.id);
     await fireReminderNotification(reminder);
-    if (uid) {
-      updateDoc(doc(db, 'users', uid, 'reminders', reminder.id), { fired: true }).catch(() => {});
+    if (reminder.daily && reminder.enabled !== false) {
+      const tomorrowAt = nextTrigger + 86_400_000;
+      const rolled: ZuloraReminder = { ...reminder, triggerAt: tomorrowAt, fired: false };
+      saveLocalReminders(uid, readLocalReminders(uid).map(r => (r.id === reminder.id ? rolled : r)));
+      if (uid && uid !== 'guest') {
+        updateDoc(doc(db, 'users', uid, 'reminders', reminder.id), { triggerAt: tomorrowAt, fired: false }).catch(() => {});
+      }
+      scheduleTimeout(rolled, uid);
+    } else {
+      saveLocalReminders(uid, readLocalReminders(uid).map(r => (r.id === reminder.id ? { ...r, fired: true } : r)));
+      if (uid && uid !== 'guest') {
+        updateDoc(doc(db, 'users', uid, 'reminders', reminder.id), { fired: true }).catch(() => {});
+      }
     }
   }, delay);
   activeTimeouts.set(reminder.id, timerId);
 }
 
-export async function createReminder(uid: string | undefined, input: { label: string; triggerAt: number; kind: 'timer' | 'alarm' | 'reminder' }): Promise<ZuloraReminder> {
+export async function createReminder(
+  uid: string | undefined,
+  input: { label: string; triggerAt: number; kind: 'timer' | 'alarm' | 'reminder'; daily?: boolean }
+): Promise<ZuloraReminder> {
   const createdAt = Date.now();
   let id = `rem_${createdAt}_${Math.random().toString(36).slice(2, 7)}`;
-  const record: ZuloraReminder = { id, ...input, createdAt, fired: false };
+  const record: ZuloraReminder = { id, ...input, daily: Boolean(input.daily), enabled: true, createdAt, fired: false };
 
   if (uid && uid !== 'guest') {
     try {
@@ -163,6 +207,8 @@ export async function createReminder(uid: string | undefined, input: { label: st
         label: record.label,
         triggerAt: record.triggerAt,
         kind: record.kind,
+        daily: Boolean(record.daily),
+        enabled: true,
         createdAt,
         fired: false
       });
@@ -172,11 +218,8 @@ export async function createReminder(uid: string | undefined, input: { label: st
     }
   }
 
-  try {
-    const key = `${LOCAL_KEY_PREFIX}${uid || 'guest'}`;
-    const existing: ZuloraReminder[] = JSON.parse(localStorage.getItem(key) || '[]');
-    localStorage.setItem(key, JSON.stringify([record, ...existing.filter(r => r.id !== record.id)].slice(0, 30)));
-  } catch { /* quota */ }
+  const existing = readLocalReminders(uid);
+  saveLocalReminders(uid, [record, ...existing.filter(r => r.id !== record.id)]);
 
   if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
     Notification.requestPermission().catch(() => {});
@@ -185,24 +228,59 @@ export async function createReminder(uid: string | undefined, input: { label: st
   return record;
 }
 
-export async function syncAndArmReminders(uid?: string): Promise<ZuloraReminder[]> {
+export async function listReminders(uid?: string): Promise<ZuloraReminder[]> {
   let list: ZuloraReminder[] = [];
   if (uid && uid !== 'guest') {
     try {
-      const q = query(collection(db, 'users', uid, 'reminders'), orderBy('triggerAt', 'asc'), limit(25));
+      const q = query(collection(db, 'users', uid, 'reminders'), orderBy('triggerAt', 'asc'), limit(40));
       const snap = await getDocs(q);
-      list = snap.docs.map(d => ({ id: d.id, ...(d.data() as any) }));
+      list = snap.docs.map(d => ({ enabled: true, ...(d.data() as any), id: d.id }));
     } catch { /* fallback to local */ }
   }
   if (!list.length) {
-    try {
-      list = JSON.parse(localStorage.getItem(`${LOCAL_KEY_PREFIX}${uid || 'guest'}`) || '[]');
-    } catch { list = []; }
+    list = readLocalReminders(uid);
   }
+  return list.sort((a, b) => Number(a.triggerAt) - Number(b.triggerAt));
+}
+
+export async function toggleReminder(uid: string | undefined, id: string, enabled: boolean): Promise<ZuloraReminder[]> {
+  const items = await listReminders(uid);
   const now = Date.now();
-  const upcoming = list.filter(item => !item.fired && Number(item.triggerAt) > now - 30_000);
-  upcoming.forEach(item => scheduleTimeout(item, uid));
-  return upcoming;
+  const updated = items.map(item => {
+    if (item.id !== id) return item;
+    let triggerAt = Number(item.triggerAt) || now;
+    if (enabled && triggerAt <= now) {
+      while (triggerAt <= now) triggerAt += 86_400_000;
+    }
+    const next: ZuloraReminder = { ...item, enabled, triggerAt, fired: false };
+    if (!enabled) {
+      const t = activeTimeouts.get(id);
+      if (t) {
+        window.clearTimeout(t);
+        activeTimeouts.delete(id);
+      }
+    } else {
+      scheduleTimeout(next, uid);
+    }
+    return next;
+  });
+  saveLocalReminders(uid, updated);
+  if (uid && uid !== 'guest') {
+    const target = updated.find(i => i.id === id);
+    updateDoc(doc(db, 'users', uid, 'reminders', id), {
+      enabled,
+      ...(target ? { triggerAt: target.triggerAt, fired: false } : {})
+    }).catch(() => {});
+  }
+  return updated;
+}
+
+export async function syncAndArmReminders(uid?: string): Promise<ZuloraReminder[]> {
+  const list = await listReminders(uid);
+  const now = Date.now();
+  const active = list.filter(item => item.enabled !== false && (item.daily || (!item.fired && Number(item.triggerAt) > now - 30_000)));
+  active.forEach(item => scheduleTimeout(item, uid));
+  return active;
 }
 
 export async function cancelReminder(uid: string | undefined, id: string): Promise<void> {
@@ -214,9 +292,5 @@ export async function cancelReminder(uid: string | undefined, id: string): Promi
   if (uid && uid !== 'guest') {
     await deleteDoc(doc(db, 'users', uid, 'reminders', id)).catch(() => {});
   }
-  try {
-    const key = `${LOCAL_KEY_PREFIX}${uid || 'guest'}`;
-    const existing: ZuloraReminder[] = JSON.parse(localStorage.getItem(key) || '[]');
-    localStorage.setItem(key, JSON.stringify(existing.filter(r => r.id !== id)));
-  } catch { /* ignored */ }
+  saveLocalReminders(uid, readLocalReminders(uid).filter(r => r.id !== id));
 }

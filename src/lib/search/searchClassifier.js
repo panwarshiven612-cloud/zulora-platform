@@ -13,7 +13,9 @@ const PURE_CODE_OR_BUILD_REGEX = /\b(?:write|build|create|code|implement|debug|f
 
 const EXPLICIT_SEARCH_REGEX = /\b(?:search\s+(?:the\s+)?(?:web|internet|online|google)|look\s*up|find\s+online|browse|from\s+(?:the\s+)?(?:web|internet)|check\s+online|verify\s+online|live\s+(?:web|info|data|news|updates?)|website\s+info|tell\s+me\s+about\s+[a-z0-9-]+\.[a-z]{2,})\b/i;
 
-const LIVE_FACT_OR_NEWS_REGEX = /\b(?:latest|today|yesterday|tonight|this\s+week|this\s+month|this\s+year|current|currently|right\s+now|recent|recently|breaking|news|headline|headlines|update|updates|release\s+date|launched|launch\s+date|price\s+of|stock\s+price|share\s+price|crypto\s+price|bitcoin\s+price|weather|forecast|temperature\s+in|score|live\s+score|match\s+result|winner|who\s+won|standing|rankings?|ceo\s+of|president\s+of|prime\s+minister|founded|owner\s+of|2025|2026|2027|what\s+happened|trending)\b/i;
+const LIVE_FACT_OR_NEWS_REGEX = /\b(?:latest|today|yesterday|tonight|this\s+week|this\s+month|this\s+year|current|currently|right\s+now|recent|recently|breaking|news|headline|headlines|update|updates|release\s+date|launched|launch\s+date|price\s+of|stock\s+price|share\s+price|crypto\s+price|bitcoin\s+price|weather|forecast|temperature\s+(?:in|at|for)|score|live\s+score|match\s+result|winner|who\s+won|standing|rankings?|ceo\s+of|president\s+of|prime\s+minister|founded|owner\s+of|2025|2026|2027|what\s+happened|trending)\b/i;
+
+const PRODUCT_SHOPPING_REGEX = /\b(?:best\s+(?:laptops?|phones?|smartphones?|tablets?|monitors?|headphones?|earbuds?|cameras?|watches?|pcs?|gpus?)|(?:laptops?|phones?|smartphones?)\s+under\s+[₹$€£]?\d[\d,k]*|budget\s+(?:laptops?|phones?|smartphones?|pcs?|builds?)|top\s+\d+\s+(?:laptops?|phones?|smartphones?|products?|websites?|tools?))\b/i;
 
 const REAL_WEB_IMAGE_REGEX = /\b(?:real\s+(?:[\w-]+\s+){0,2}(?:photos?|pictures?|images?|pics?|snapshots?)|(?:original|actual|authentic|nasa|spacex|wikipedia|google|live|web|internet)\s+(?:[\w-]+\s+){0,2}(?:photos?|pictures?|images?)|photo\s*realistic\s+like\s+original|(?:show|find|get|fetch|give)\s+(?:me\s+)?(?:real\s+)?(?:photos?|pictures?|images?)\s+(?:of|from)\b)/i;
 
@@ -138,6 +140,11 @@ export function classifySearchIntent(prompt = '', options = {}) {
   // Skip web search for pure coding/website/3D game builds unless live info is explicitly requested
   if (!hasAttachments && (isCodingOr3D || PURE_CODE_OR_BUILD_REGEX.test(text))) {
     return { shouldSearch: false, wantsImages: false, urls: [], reason: 'code-or-3d-build', query: '' };
+  }
+
+  // Product / shopping / laptop / phone comparisons benefit from live pricing + thumbnail visuals
+  if (!hasAttachments && PRODUCT_SHOPPING_REGEX.test(text)) {
+    return { shouldSearch: true, wantsImages: true, urls: [], reason: 'product-lookup', query };
   }
 
   // Live/current facts, news, prices, weather, entities ("tell me about OpenAI", "latest NASA", etc.)

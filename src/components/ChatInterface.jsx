@@ -50,6 +50,8 @@ import {
   Radio,
   Link,
   ChevronDown,
+  Play,
+  Bell,
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { doc, setDoc } from 'firebase/firestore';
@@ -88,6 +90,9 @@ import { detectRequestedExportFormats, generateExportArtifact } from '../lib/fil
 import { parseReminderRequest, createReminder, syncAndArmReminders } from '../services/reminderService';
 import { analyzeUploadedVideo, buildVideoContextSummary, MAX_INLINE_VIDEO_BYTES } from '../lib/video/processor';
 import { formatZuloraModelDisplay } from '../lib/ai/models';
+import { WeatherSummaryCard, ProductShowcaseGrid, StructuredCalloutCard } from './chat/RichAnswerBlocks';
+import VideoHighlightClipper from './video/VideoHighlightClipper';
+import RemindersDrawer from './chat/RemindersDrawer';
 
 /* ============================================================
    CONSTANTS
@@ -126,7 +131,7 @@ const estimateStreamTokenCount = text => {
 };
 
 // MODULE 2: In-chat media generation intent detection
-const IMAGE_EDIT_REGEX = /\b(?:edit|modify|change|update|transform|enhance|improve|fix|crop|resize|adjust|remove|add)\s+(?:this\s+)?(?:image|photo|picture|background)\b/i;
+const IMAGE_EDIT_REGEX = /\b(?:edit|modify|change|update|transform|enhance|improve|fix|crop|resize|adjust|remove|add|relight|replace|upscale|restyle|colorize|blur|annotate|clean\s*up|convert)\s+(?:this\s+|the\s+)?(?:image|photo|picture|background|lighting|sky|object|person|face|color|style|portrait)\b/i;
 const VIDEO_GEN_REGEX = /\b(?:generate|create|make|produce|render|animate|show me)\s+(?:a\s+)?(?:video|animation|clip|motion|reel|short|cinematic|film|movie|timelapse)\b/i;
 const requestedVideoAspectRatio = prompt => {
   if (/\b(?:16\s*:\s*9|landscape|widescreen|horizontal)\b/i.test(prompt)) return '16:9';
@@ -140,7 +145,9 @@ const requestedVideoDuration = prompt => {
 
 const isImageEditIntent = (prompt, hasImageAttachment) => hasImageAttachment && IMAGE_EDIT_REGEX.test(String(prompt || ''));
 const isVideoGenIntent = prompt => VIDEO_GEN_REGEX.test(String(prompt || ''));
-const isVideoEditIntent = prompt => /\b(?:caption|subtitle|kinetic|motion graphics?|transcribe|edit|trim|crop|add text|overlay|remove audio|replace audio)\b/i.test(String(prompt || ''));
+const isVideoEditIntent = prompt =>
+  !/\b(?:best\s+clips?|highlights?|key\s+moments?|find\s+clips?|extract\s+(?:the\s+)?best)\b/i.test(String(prompt || '')) &&
+  /\b(?:caption|subtitle|kinetic|motion graphics?|transcribe|trim|crop|add text|overlay|remove audio|replace audio|slow down|speed up|grayscale|sepia)\b/i.test(String(prompt || ''));
 const MAX_INLINE_ATTACHMENT_BYTES = 50 * 1024 * 1024; // 50 MB
 const safeChatError = error => {
   const message = String(error?.message || 'Connection interrupted. Please try again.');
@@ -285,7 +292,7 @@ CodeBlock.displayName = 'CodeBlock';
 /* ============================================================
    MARKDOWN RENDERER
    ============================================================ */
-const MarkdownContent = memo(({ content, promptContext = '', inlineImages = [], onOpenBuilder }) => {
+const MarkdownContent = memo(({ content, promptContext = '', inlineImages = [], onOpenBuilder, onQuickPrompt }) => {
   const cleanedContent = React.useMemo(() => cleanMathAndFormatting(content), [content]);
   const imagesPool = React.useMemo(
     () => (Array.isArray(inlineImages) ? inlineImages.filter(img => img?.url && /^https?:\/\//i.test(img.url)) : []),
@@ -295,7 +302,7 @@ const MarkdownContent = memo(({ content, promptContext = '', inlineImages = [], 
   headingImageCursorRef.current = 0;
 
   const renderInlineTopicImage = (headingText = '') => {
-    if (!imagesPool.length || headingImageCursorRef.current >= Math.min(imagesPool.length, 3)) return null;
+    if (!imagesPool.length || headingImageCursorRef.current >= Math.min(imagesPool.length, 4)) return null;
     const words = String(headingText || '').toLowerCase().split(/\W+/).filter(w => w.length > 3);
     let chosenIdx = imagesPool.findIndex((img, idx) =>
       idx >= headingImageCursorRef.current && words.some(w => `${img.title || ''} ${img.domain || ''}`.toLowerCase().includes(w))
@@ -305,22 +312,36 @@ const MarkdownContent = memo(({ content, promptContext = '', inlineImages = [], 
     headingImageCursorRef.current = Math.max(headingImageCursorRef.current + 1, chosenIdx + 1);
     if (!img) return null;
     const domain = img.domain || (() => { try { return new URL(img.sourceUrl || img.url).hostname.replace(/^www\./, ''); } catch { return 'web'; } })();
+    const cleanHeading = String(headingText || '').replace(/^\d+\.\s*/, '').trim();
     return (
-      <figure className="my-3 overflow-hidden rounded-xl border border-slate-200/80 bg-white/80 shadow-xs dark:border-slate-700/70 dark:bg-slate-900/60 max-w-md">
-        <a href={img.sourceUrl || img.url} target="_blank" rel="noopener noreferrer" className="block overflow-hidden bg-slate-950/10">
+      <figure className="my-2.5 flex items-center gap-3 overflow-hidden rounded-xl border border-slate-200/80 bg-white/85 p-2 shadow-xs dark:border-slate-700/70 dark:bg-slate-900/70 max-w-lg">
+        <a href={img.sourceUrl || img.url} target="_blank" rel="noopener noreferrer" className="h-20 w-24 shrink-0 overflow-hidden rounded-lg bg-slate-950/10">
           <img
             src={img.thumbnailUrl || img.url}
-            alt={img.title || headingText || 'Reference visual'}
+            alt={img.title || cleanHeading || 'Reference visual'}
             loading="lazy"
             referrerPolicy="no-referrer"
-            className="max-h-56 w-full object-cover transition-transform duration-300 hover:scale-[1.02]"
+            className="h-full w-full object-cover transition-transform duration-300 hover:scale-105"
           />
         </a>
-        <figcaption className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] text-slate-600 dark:text-slate-300 border-t border-slate-200/60 dark:border-slate-800">
-          <span className="truncate">{img.title || headingText || 'Reference image'}</span>
-          <a href={img.sourceUrl || img.url} target="_blank" rel="noopener noreferrer" className="shrink-0 font-semibold text-sky-600 dark:text-sky-400 hover:underline">
-            {domain}
-          </a>
+        <figcaption className="min-w-0 flex-1 space-y-1">
+          <div className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+            {img.title || cleanHeading || 'Reference visual'}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <a href={img.sourceUrl || img.url} target="_blank" rel="noopener noreferrer" className="font-semibold text-sky-600 dark:text-sky-400 hover:underline">
+              {domain}
+            </a>
+            {onQuickPrompt && cleanHeading && (
+              <button
+                type="button"
+                onClick={() => onQuickPrompt(`Give detailed specs, pros/cons, and alternatives for: ${cleanHeading}`)}
+                className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300 transition"
+              >
+                Inspect / Compare
+              </button>
+            )}
+          </div>
         </figcaption>
       </figure>
     );
@@ -331,10 +352,30 @@ const MarkdownContent = memo(({ content, promptContext = '', inlineImages = [], 
         remarkPlugins={[remarkGfm]}
         components={{
           code({ node, inline, className, children, ...props }) {
-            const match = /language-(\w+)/.exec(className || '');
+            const match = /language-([\w-]+)/.exec(className || '');
             const lang = match ? match[1].toLowerCase() : '';
             const rawCode = String(children).replace(/\n$/, '');
             if (!inline && (match || rawCode.includes('\n'))) {
+              if (lang === 'zulora-weather') {
+                try {
+                  const parsed = JSON.parse(rawCode);
+                  if (parsed && parsed.location) return <WeatherSummaryCard data={parsed} />;
+                } catch { /* fall through while streaming partial JSON */ }
+              }
+              if (lang === 'zulora-cards' || lang === 'zulora-products') {
+                try {
+                  const parsed = JSON.parse(rawCode);
+                  if (parsed && Array.isArray(parsed.items)) {
+                    return <ProductShowcaseGrid data={parsed} inlineImages={imagesPool} onQuickPrompt={onQuickPrompt} />;
+                  }
+                } catch { /* fall through while streaming partial JSON */ }
+              }
+              if (lang === 'zulora-callout') {
+                try {
+                  const parsed = JSON.parse(rawCode);
+                  if (parsed && parsed.content) return <StructuredCalloutCard data={parsed} />;
+                } catch { /* fall through */ }
+              }
               if (['html', 'css', 'js', 'javascript', 'svg'].includes(lang)) {
                 const blockKind = classifyVisualBlock(rawCode, lang, promptContext);
                 if (blockKind === 'diagram') {
@@ -471,7 +512,7 @@ const TypingIndicator = () => (
 /* ============================================================
    MESSAGE BUBBLE
    ============================================================ */
-const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onOpenSwarmSandbox, onReconnect, onSwitchModel, onOpenPricing, onSendOptionAnswer }) => {
+const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onOpenSwarmSandbox, onReconnect, onSwitchModel, onOpenPricing, onSendOptionAnswer, onResumeChatCheckpoint, getVideoSourceFile }) => {
   const isUser = message.role === 'user';
   const timestamp = message.timestamp
     ? new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -569,10 +610,10 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
                     {art && art.hasArtifact ? (
                       <>
                         <MotionArtifact htmlCode={art.htmlCode} title={art.title} />
-                        <MarkdownContent content={art.cleanedText} promptContext={promptContext} inlineImages={message.images} onOpenBuilder={onOpenBuilder} />
+                        <MarkdownContent content={art.cleanedText} promptContext={promptContext} inlineImages={message.images} onOpenBuilder={onOpenBuilder} onQuickPrompt={onSendOptionAnswer} />
                       </>
                     ) : (
-                      <MarkdownContent content={displaySource} promptContext={promptContext} inlineImages={message.images} onOpenBuilder={onOpenBuilder} />
+                      <MarkdownContent content={displaySource} promptContext={promptContext} inlineImages={message.images} onOpenBuilder={onOpenBuilder} onQuickPrompt={onSendOptionAnswer} />
                     )}
                     {optResult?.hasOptions && optResult.payload && onSendOptionAnswer && (
                       <ClarifyingOptionsCard payload={optResult.payload} onSubmit={onSendOptionAnswer} />
@@ -649,6 +690,14 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
                   </details>}
                 </div>
               )}
+              {Array.isArray(message.videoHighlights) && message.videoHighlights.length > 0 && (
+                <VideoHighlightClipper
+                  filename={message.videoContext?.filename || 'video.mp4'}
+                  duration={Number(message.videoContext?.metadata?.duration) || 30}
+                  highlights={message.videoHighlights}
+                  sourceFile={getVideoSourceFile?.(message.videoCacheId) || null}
+                />
+              )}
               {message.generatedImageUrl && (
                 <div className="mt-3 space-y-2">
                   <div className="overflow-hidden rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-md">
@@ -689,6 +738,34 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
                       : 'Thinking & preparing response...'}
                   </span>
                   <span aria-hidden="true" className="inline-block h-3 ml-0.5 align-middle border-r-2 border-sky-500 animate-pulse" />
+                </div>
+              )}
+              {!message.streaming && message.resumeCheckpoint && onResumeChatCheckpoint && (
+                <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-sky-200/80 bg-sky-50/70 px-3 py-2 text-xs dark:border-sky-800/70 dark:bg-sky-950/30">
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">
+                    Paused at {(message.resumeCheckpoint.partialText?.length || 0).toLocaleString()} chars · checkpoint saved
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onResumeChatCheckpoint(message.resumeCheckpoint)}
+                    className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-sky-500 to-indigo-600 px-3 py-1 text-[11px] font-bold text-white shadow-xs hover:opacity-95 transition"
+                  >
+                    <Play className="h-3 w-3" />
+                    Resume From Exact Point
+                  </button>
+                </div>
+              )}
+              {!message.streaming && message.tokenUsage && (
+                <div className="mt-2 inline-flex flex-wrap items-center gap-2 rounded-full border border-slate-200/70 bg-slate-50/70 px-2.5 py-0.5 text-[10px] font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
+                  <span>In: {(Number(message.tokenUsage.inputTokens) || 0).toLocaleString()} tok</span>
+                  <span>·</span>
+                  <span>Out: {(Number(message.tokenUsage.outputTokens) || 0).toLocaleString()} tok</span>
+                  {message.queryTime && (
+                    <>
+                      <span>·</span>
+                      <span>{message.queryTime}s</span>
+                    </>
+                  )}
                 </div>
               )}
               {message.hydrogenLimitNotice && (
@@ -855,6 +932,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   const [swarmDrawerOpen, setSwarmDrawerOpen] = useState(false);
   const [swarmState, setSwarmState] = useState(null);
   const [swarmQuota, setSwarmQuota] = useState({ allowed: true, used: 0, limit: 5, remaining: 5, tierLabel: 'Free' });
+  const [remindersOpen, setRemindersOpen] = useState(false);
 
   const refreshSwarmQuota = useCallback(async () => {
     const effectiveIsPro = Boolean(isPro || userProfile?.isPro || /pro|ultra/i.test(String(userProfile?.planTier || userProfile?.tier || '')));
@@ -1126,6 +1204,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   const thinkingTimerRef = useRef(null);
   const activeStreamCleanupsRef = useRef(new Set());
   const activeRequestsRef = useRef(new Map());
+  const uploadedVideoFilesRef = useRef(new Map());
   const activeGenerationControllerRef = useRef(null);
   const chatMountedRef = useRef(true);
   // App-switch stream persistence: tracks page visibility without aborting active streams
@@ -1201,6 +1280,41 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   useEffect(() => {
     syncAndArmReminders(currentUser?.uid).catch(() => {});
   }, [currentUser?.uid]);
+
+  // Image Studio -> Chat live sync listener
+  useEffect(() => {
+    const handleStudioImage = event => {
+      const detail = event?.detail || {};
+      if (!detail.url) return;
+      const studioMsg = {
+        id: `studio_${Date.now()}`,
+        role: 'assistant',
+        content: `Imported from **Zulora Image Studio**${detail.style ? ` (${detail.style})` : ''}:\n\n> ${detail.prompt || 'Studio Generated Image'}\n\nYou can ask me to edit, restyle, animate, or build a website/app using this image.`,
+        timestamp: Date.now(),
+        model: 'Zulora Image Studio',
+        provider: 'Image Studio Sync',
+        generatedImageUrl: detail.url
+      };
+      setMessages(prev => {
+        const next = [...prev, studioMsg];
+        const sid = activeSession?.id || `chat_${Date.now()}`;
+        if (currentUser?.uid) {
+          firestoreService.saveChatSession(currentUser.uid, sid, {
+            id: sid,
+            title: activeSession?.title || 'Studio Image Session',
+            messages: next,
+            updatedAt: Date.now(),
+            pending: false,
+            generationState: 'complete'
+          }).catch(() => {});
+        }
+        onUpdateSession?.({ id: sid, title: activeSession?.title || 'Studio Image Session', messages: next, updatedAt: Date.now(), pending: false, generationState: 'complete' });
+        return next;
+      });
+    };
+    window.addEventListener('zulora-insert-studio-image', handleStudioImage);
+    return () => window.removeEventListener('zulora-insert-studio-image', handleStudioImage);
+  }, [activeSession?.id, activeSession?.title, currentUser?.uid, onUpdateSession]);
 
   // Request notification permission for background push completion alerts
   useEffect(() => {
@@ -1929,11 +2043,14 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
             const transcriptSection = vRes.transcript?.transcriptText
               ? `\n\n### Audio Transcript\n${vRes.transcript.transcriptText}`
               : '';
-            const sheetImages = (vRes.contactSheets || []).map((url, idx) => ({
+              const sheetImages = (vRes.contactSheets || []).map((url, idx) => ({
               url,
               title: `Contact Sheet ${idx + 1} (${vRes.metadata?.duration}s · ${vRes.sampledFps}fps)`,
               domain: 'zulora.in'
             }));
+            if (vRes.cacheId && videoAnalysisFile) {
+              uploadedVideoFilesRef.current.set(vRes.cacheId, videoAnalysisFile);
+            }
             const videoContextRecord = {
               filename: videoAnalysisFile.name,
               cacheId: vRes.cacheId,
@@ -1941,6 +2058,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
               timeline: vRes.timeline || '',
               transcript: vRes.transcript || null,
               analysis: vRes.analysis || '',
+              highlights: Array.isArray(vRes.highlights) ? vRes.highlights : [],
               summary: videoSummaryText
             };
             const aiMsg = {
@@ -1953,6 +2071,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
               images: sheetImages,
               videoCacheId: vRes.cacheId,
               videoContext: videoContextRecord,
+              videoHighlights: Array.isArray(vRes.highlights) ? vRes.highlights : [],
               queryTime: elapsed,
               thinkingSteps: shouldShowThinkingBox ? [...thinkingSteps] : undefined
             };
@@ -2059,24 +2178,29 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       }
 
       if (imageGenRequest) {
-        pushThinkingStep('Generating image with AI 🎨', 'running');
+        pushThinkingStep(hasImageAttach ? 'Editing uploaded image with AI Studio 🎨' : 'Generating image with AI 🎨', 'running');
         try {
           const referenceImage = attachmentPayloads.find(item => item.mimeType?.startsWith('image/'))?.base64 || null;
-          const imgResult = await apiRouter.generateImage(basePrompt, { currentUser, referenceImage: hasImageAttach ? referenceImage : null, signal: generationController.signal });
+          const imgResult = await apiRouter.generateImage(basePrompt, {
+            currentUser,
+            sourceImage: hasImageAttach && referenceImage ? referenceImage : '',
+            operation: hasImageAttach ? 'edit' : 'generate',
+            signal: generationController.signal
+          });
           const imgUrl = imgResult?.url || imgResult?.imageUrl;
           if (!imgUrl) throw new Error('Image generation returned no downloadable image.');
           let assetNotice = '';
           if (currentUser?.uid) {
             await firestoreService.saveAsset(currentUser.uid, { type: 'image', url: imgUrl, prompt: basePrompt, provider: imgResult.provider || 'Zulora AI' })
               .catch(error => console.warn('Generated image could not be added to the Library:', error.message));
-            assetNotice = '\n\nAdded to your Zulora Library.';
+            assetNotice = '\n\nAdded to your Zulora Library & Image Studio.';
           }
           const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
           setQueryTime(elapsed);
-          pushThinkingStep('Image ready', 'done');
+          pushThinkingStep(hasImageAttach ? 'Edited image ready' : 'Image ready', 'done');
           const aiMsg = {
             id: assistantId, role: 'assistant',
-            content: `Here's your AI-generated image!\n\n*Generated by Zulora AI*${assetNotice}`,
+            content: `${hasImageAttach ? "Here's your edited image based on your upload!" : "Here's your AI-generated image!"}\n\n*Generated by Zulora AI*${assetNotice}`,
             timestamp: Date.now(), model: 'Zulora Image AI',
             provider: 'Zulora AI',
             generatedImageUrl: imgUrl, queryTime: elapsed,
@@ -2240,6 +2364,8 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           });
       }
 
+      const resolvedInputTokens = Number(result.tokenUsage?.inputTokens) || Math.max(1, Math.ceil(Math.min(fullPrompt.length, 24000) / 4));
+      const resolvedOutputTokens = Number(result.tokenUsage?.outputTokens) || Math.max(1, Math.ceil(responseText.length / 4));
       const aiMsg = {
         id: assistantId,
         role: 'assistant',
@@ -2248,6 +2374,11 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         model: result.model || streamedProvider?.model || modelPreference,
         provider: result.provider || streamedProvider?.provider || 'Zulora AI',
         effortLevel: effortLevel || 'medium',
+        tokenUsage: {
+          inputTokens: resolvedInputTokens,
+          outputTokens: resolvedOutputTokens,
+          totalTokens: Number(result.tokenUsage?.totalTokens) || resolvedInputTokens + resolvedOutputTokens
+        },
         sources: result.sources || [],
         images: result.images || [],
         webSearched: Boolean(enableWebSearch || (result.sources && result.sources.length)),
@@ -2366,7 +2497,14 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           model: streamedProvider?.model || defaultModelLabel,
           provider: streamedProvider?.provider || 'Zulora Intelligence',
           streaming: false,
-          interrupted: true
+          interrupted: true,
+          ...(partialText.length > 80 ? {
+            resumeCheckpoint: {
+              prompt: basePrompt,
+              partialText,
+              modelPreference
+            }
+          } : {})
         } : null;
         const stoppedMessages = [...newMessages.filter(message => message.id !== assistantId), ...(stoppedAssistant ? [stoppedAssistant] : [])];
         const stoppedSession = {
@@ -2428,6 +2566,13 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       };
       if (streamedText) {
         errorMsg.content = `${streamedText}\n\n_Response interrupted: ${userError}_`;
+        if (streamedText.length > 80) {
+          errorMsg.resumeCheckpoint = {
+            prompt: basePrompt,
+            partialText: streamedText,
+            modelPreference
+          };
+        }
       }
       logMessage(errorMsg);
       const failedSession = {
@@ -2515,6 +2660,13 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
                       onSwitchModel={handleModelPreferenceChange}
                       onOpenPricing={() => setIsPricingModalOpen(true)}
                       onSendOptionAnswer={text => sendMessage(text)}
+                      getVideoSourceFile={cacheId => uploadedVideoFilesRef.current.get(cacheId) || null}
+                      onResumeChatCheckpoint={cp => {
+                        if (!cp?.partialText || loading) return;
+                        sendMessage(
+                          `Continue seamlessly from where my previous response paused without repeating any earlier text:\n\nOriginal request: ${cp.prompt}\n\nExact ending before pause:\n${cp.partialText.slice(-2800)}`
+                        );
+                      }}
                     />
                     {isLastCompletedAssistant && !loading && (
                       <div className="w-full pl-0 sm:pl-11 pr-0 sm:pr-2 mt-1">
@@ -2591,7 +2743,8 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           onToggleWebSearch={() => setEnableWebSearch(value => !value)}
           swarmMode={swarmMode}
           onToggleSwarmMode={() => setSwarmMode(value => !value)}
-          swarmBadgeLabel={(isPro || userProfile?.isPro || /pro|ultra/i.test(String(userProfile?.planTier || userProfile?.tier || ''))) ? '13x PRO' : `${swarmQuota.remaining}/5`}
+          swarmBadgeLabel={(isPro || userProfile?.isPro || /pro|ultra/i.test(String(userProfile?.planTier || userProfile?.tier || ''))) ? '15x PRO' : `${swarmQuota.remaining}/5`}
+          onOpenReminders={() => setRemindersOpen(true)}
         />
 
         {/* ChatGPT-style bottom non-intrusive Ad Banner */}
@@ -2658,6 +2811,11 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
             }
           }
         }}
+      />
+      <RemindersDrawer
+        open={remindersOpen}
+        onClose={() => setRemindersOpen(false)}
+        uid={currentUser?.uid}
       />
     </div>
   );

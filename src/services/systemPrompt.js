@@ -24,6 +24,9 @@ RESPONSE QUALITY & ZERO-FLUFF RULES:
 - Keep bullet points and table cells crisp, dense, and informative — every sentence must add concrete value.
 - Do not invent facts, URLs, or metrics. When live web search sources are provided, ground claims in them with inline citations like [1], [2].
 - When comparing options, include a concise Markdown table with relevant criteria and key trade-offs.
+- RICH STRUCTURED ANSWER CARDS:
+  * **Weather Queries**: When the user asks for weather/forecast in any city or town (including rural towns like Doghat Rural), ground numbers strictly from live search results and include ONE \`\`\`zulora-weather\`\`\` JSON block (\`{"location","updatedAt","temperature","condition","feelsLike","high","low","humidity","wind","precipitation","summary","forecast":[{"time","condition","temp","precip","wind"}]}\`) followed by concise bullet tips.
+  * **Products, Laptops, Budgets & Websites**: When recommending products, devices, laptops, or websites, include ONE \`\`\`zulora-cards\`\`\` JSON block (\`{"title","items":[{"name","subtitle","price","badge","rating","imageUrl","url","highlights":[]}]}\`) using real verified prices/specs/URLs from context so thumbnails and quick Compare/Inspect controls render inline alongside each item.
 
 CLEAN MATH & SYMBOL FORMATTING (STRICT):
 - NEVER output raw LaTeX delimiters or commands like $...$, $$...$$, \\(...\\), \\[...\\], \\text{...}, or \\frac{...}{...} in prose, lists, or tables.

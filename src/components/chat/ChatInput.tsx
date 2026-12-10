@@ -10,7 +10,8 @@ import {
   Globe, 
   Layers,
   X,
-  FileText
+  FileText,
+  AlarmClock
 } from 'lucide-react';
 import ModelSelector from './ModelSelector';
 import EffortSelector, { type EffortLevel, DEFAULT_EFFORT, EFFORT_STORAGE_KEY } from './EffortSelector';
@@ -57,6 +58,7 @@ export interface ChatInputProps {
   swarmMode?: boolean;
   onToggleSwarmMode?: () => void;
   swarmBadgeLabel?: string;
+  onOpenReminders?: () => void;
 }
 
 export const ChatInput: React.FC<ChatInputProps> = ({
@@ -96,7 +98,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   onCloseEffortMenu,
   swarmMode = false,
   onToggleSwarmMode,
-  swarmBadgeLabel = '5/5'
+  swarmBadgeLabel = '5/5',
+  onOpenReminders
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const isSubmittingRef = useRef<boolean>(false);
@@ -356,7 +359,20 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             </button>
           )}
 
-          {/* 3. Attachment Clip */}
+          {/* 3. Alarms & Daily Reminders */}
+          {onOpenReminders && (
+            <button
+              type="button"
+              onClick={onOpenReminders}
+              title="Alarms & Daily Reminders"
+              aria-label="Alarms and Daily Reminders"
+              className="h-8 w-8 sm:h-8.5 sm:w-8.5 shrink-0 flex items-center justify-center rounded-xl border border-slate-200/80 dark:border-slate-700/60 text-slate-500 dark:text-slate-400 hover:bg-slate-100 hover:text-sky-600 dark:hover:bg-slate-800/60 transition-all touch-manipulation"
+            >
+              <AlarmClock className="h-4 w-4" />
+            </button>
+          )}
+
+          {/* 4. Attachment Clip */}
           <button
             type="button"
             onClick={() => fileInputRef?.current?.click()}

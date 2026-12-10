@@ -343,6 +343,7 @@ export async function stopUserApiKey(uid, keyId) {
     throw Object.assign(new Error('API key not found.'), { status: 404 });
   }
   await ref.update({ isActive: false, deactivatedAt: Date.now() });
+  dispatchUserWebhookAlert(uid, 'key_revoked', { action: 'stopped', keyPrefix: snap.data()?.keyPrefix || 'zl_live_***' }).catch(() => {});
   return { ok: true, stoppedKeyId: keyId };
 }
 
@@ -709,7 +710,8 @@ async function runGroqGateway(ctx, onChunk) {
             messages: payloadMessages,
             temperature: ctx.temperature,
             max_tokens: ctx.maxOutputTokens,
-            stream
+            stream,
+            ...(stream ? { stream_options: { include_usage: true } } : {})
           })
         });
         if (!response.ok) {
@@ -831,8 +833,12 @@ export async function runBackendModelForGateway(ctx, onChunk) {
                 }
                 const um = parsed.usageMetadata;
                 if (um) {
-                  promptTokens = Number(um.promptTokenCount || promptTokens);
-                  completionTokens = Number(um.candidatesTokenCount || completionTokens);
+                  promptTokens = Math.max(promptTokens, Number(um.promptTokenCount || 0));
+                  const candOut = Number(um.candidatesTokenCount || 0) + Number(um.thoughtsTokenCount || 0);
+                  const inferredOut = !candOut && Number(um.totalTokenCount || 0) > promptTokens
+                    ? Number(um.totalTokenCount) - promptTokens
+                    : candOut;
+                  completionTokens = Math.max(completionTokens, inferredOut);
                 }
               } catch { /* ignore partial frame */ }
             }
@@ -843,7 +849,10 @@ export async function runBackendModelForGateway(ctx, onChunk) {
           outputText = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
           const um = data.usageMetadata || {};
           promptTokens = Number(um.promptTokenCount || 0);
-          completionTokens = Number(um.candidatesTokenCount || 0);
+          completionTokens = Number(um.candidatesTokenCount || 0) + Number(um.thoughtsTokenCount || 0);
+          if (!completionTokens && Number(um.totalTokenCount || 0) > promptTokens) {
+            completionTokens = Number(um.totalTokenCount) - promptTokens;
+          }
         }
 
         if (!outputText) continue;
@@ -866,7 +875,168 @@ export async function runBackendModelForGateway(ctx, onChunk) {
   throw Object.assign(new Error('Zulora inference cluster is temporarily unavailable. Please retry in a moment.'), { status: 503 });
 }
 
-export async function recordGatewayUsage(ctx, usage) {
+export function sanitizeGatewayLogText(raw = '') {
+  return String(raw || '')
+    .replace(/(zl_live_[A-Za-z0-9_]{4})[A-Za-z0-9_]+/gi, '$1***')
+    .replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, 'Bearer [REDACTED]')
+    .replace(/(x-api-key|authorization)\s*[:=]\s*[^\s,;]+/gi, '$1: [REDACTED]')
+    .replace(/AIza[0-9A-Za-z\-_]{12,}/g, '[REDACTED_KEY]')
+    .replace(/gsk_[0-9A-Za-z\-_]{12,}/g, '[REDACTED_KEY]')
+    .slice(0, 320);
+}
+
+export async function recordGatewayLog(entry = {}) {
+  try {
+    if (!hasFirebaseAdminCredentials()) return;
+    const db = getAdminFirestore();
+    const uid = entry.uid ? String(entry.uid) : null;
+    const safeErr = sanitizeGatewayLogText(entry.errorMessage || '');
+    await db.collection('api_key_logs').add({
+      ...(uid ? { uid } : {}),
+      ...(entry.keyId ? { keyId: String(entry.keyId) } : {}),
+      endpoint: String(entry.endpoint || '/api/v1/chat/completions'),
+      status: Number(entry.status || 200),
+      latencyMs: Math.max(0, Math.round(Number(entry.latencyMs) || 0)),
+      model: String(entry.model || 'zulora-3.5-flash-lite'),
+      inputTokens: Math.max(0, Number(entry.inputTokens) || 0),
+      outputTokens: Math.max(0, Number(entry.outputTokens) || 0),
+      totalTokens: Math.max(0, Number(entry.totalTokens) || (Number(entry.inputTokens) || 0) + (Number(entry.outputTokens) || 0)),
+      searchCount: Math.max(0, Number(entry.searchCount) || 0),
+      ...(safeErr ? { errorMessage: safeErr } : {}),
+      timestamp: Date.now()
+    });
+  } catch { /* never fail request path because of log persistence */ }
+}
+
+export async function dispatchUserWebhookAlert(uid, eventType, details = {}) {
+  if (!uid || !hasFirebaseAdminCredentials()) return { delivered: false, reason: 'unavailable' };
+  try {
+    const db = getAdminFirestore();
+    const snap = await db.collection('api_webhook_configs').doc(String(uid)).get();
+    if (!snap.exists) return { delivered: false, reason: 'not_configured' };
+    const cfg = snap.data() || {};
+    const url = String(cfg.webhookUrl || '').trim();
+    if (!/^https:\/\//i.test(url)) return { delivered: false, reason: 'invalid_url' };
+
+    const enabledMap = {
+      quota_limit: cfg.quotaAlertEnabled !== false,
+      failed_request: cfg.failureAlertEnabled !== false,
+      key_revoked: cfg.revocationAlertEnabled !== false,
+      usage_spike: cfg.spikeAlertEnabled !== false,
+      test_alert: true
+    };
+    if (!enabledMap[eventType]) return { delivered: false, reason: 'rule_disabled' };
+
+    const safePayload = {
+      event: eventType,
+      source: 'zulora.in',
+      timestamp: new Date().toISOString(),
+      uid: String(uid),
+      details: JSON.parse(sanitizeGatewayLogText(JSON.stringify(details || {})).replace(/\[REDACTED[^\]]*\]/g, 'REDACTED') || '{}')
+    };
+    const resp = await fetch(url, {
+      method: 'POST',
+      signal: AbortSignal.timeout(5_000),
+      headers: { 'Content-Type': 'application/json', 'X-Zulora-Event': eventType },
+      body: JSON.stringify(safePayload)
+    });
+    return { delivered: resp.ok, status: resp.status };
+  } catch (err) {
+    return { delivered: false, reason: sanitizeGatewayLogText(err?.message || 'dispatch_failed') };
+  }
+}
+
+export async function getUserWebhookConfig(uid) {
+  const defaults = {
+    webhookUrl: '',
+    quotaAlertEnabled: true,
+    quotaThresholdPercent: 80,
+    failureAlertEnabled: true,
+    revocationAlertEnabled: true,
+    spikeAlertEnabled: true,
+    spikeThresholdPerHour: 120,
+    updatedAt: null
+  };
+  if (!uid || !hasFirebaseAdminCredentials()) return defaults;
+  try {
+    const db = getAdminFirestore();
+    const snap = await db.collection('api_webhook_configs').doc(String(uid)).get();
+    if (!snap.exists) return defaults;
+    return { ...defaults, ...(snap.data() || {}) };
+  } catch {
+    return defaults;
+  }
+}
+
+export async function saveUserWebhookConfig(uid, input = {}) {
+  const webhookUrl = String(input.webhookUrl || '').trim();
+  if (webhookUrl && !/^https:\/\/[^\s]+$/i.test(webhookUrl)) {
+    throw Object.assign(new Error('Webhook URL must be a valid HTTPS endpoint.'), { status: 400 });
+  }
+  const db = getAdminFirestore();
+  const payload = {
+    uid: String(uid),
+    webhookUrl,
+    quotaAlertEnabled: Boolean(input.quotaAlertEnabled ?? true),
+    quotaThresholdPercent: Math.max(50, Math.min(100, Number(input.quotaThresholdPercent) || 80)),
+    failureAlertEnabled: Boolean(input.failureAlertEnabled ?? true),
+    revocationAlertEnabled: Boolean(input.revocationAlertEnabled ?? true),
+    spikeAlertEnabled: Boolean(input.spikeAlertEnabled ?? true),
+    spikeThresholdPerHour: Math.max(10, Math.min(10000, Number(input.spikeThresholdPerHour) || 120)),
+    updatedAt: Date.now()
+  };
+  await db.collection('api_webhook_configs').doc(String(uid)).set(payload, { merge: true });
+  return payload;
+}
+
+export async function listUserGatewayConsoleExtras(uid) {
+  if (!uid || !hasFirebaseAdminCredentials()) {
+    return { logs: [], webhooks: await getUserWebhookConfig(uid), billingHistory: [] };
+  }
+  const db = getAdminFirestore();
+  const [logsSnap, webhooks, utrSnap] = await Promise.all([
+    db.collection('api_key_logs').where('uid', '==', String(uid)).get().catch(() => ({ docs: [] })),
+    getUserWebhookConfig(uid),
+    db.collection('utr_requests').where('uid', '==', String(uid)).get().catch(() => ({ docs: [] }))
+  ]);
+
+  const logs = (Array.isArray(logsSnap?.docs) ? logsSnap.docs : [])
+    .map(docSnap => {
+      const d = docSnap.data?.() || {};
+      return {
+        id: docSnap.id,
+        timestamp: Number(d.timestamp || 0),
+        endpoint: String(d.endpoint || '/api/v1/chat/completions'),
+        status: Number(d.status || 200),
+        latencyMs: Number(d.latencyMs || 0),
+        model: String(d.model || 'zulora-3.5-flash-lite'),
+        inputTokens: Number(d.inputTokens || 0),
+        outputTokens: Number(d.outputTokens || 0),
+        errorMessage: d.errorMessage ? sanitizeGatewayLogText(d.errorMessage) : ''
+      };
+    })
+    .sort((a, b) => b.timestamp - a.timestamp)
+    .slice(0, 50);
+
+  const billingHistory = (Array.isArray(utrSnap?.docs) ? utrSnap.docs : [])
+    .map(docSnap => {
+      const d = docSnap.data?.() || {};
+      return {
+        id: docSnap.id,
+        date: Number(d.createdAt || d.updatedAt || 0),
+        plan: String(d.plan || d.planTier || 'Pro Plan'),
+        amount: d.amount ? `₹${d.amount}` : 'Pro Subscription',
+        reference: sanitizeGatewayLogText(String(d.utr || docSnap.id)),
+        status: String(d.status || 'submitted')
+      };
+    })
+    .sort((a, b) => b.date - a.date)
+    .slice(0, 20);
+
+  return { logs, webhooks, billingHistory };
+}
+
+export async function recordGatewayUsage(ctx, usage, latencyMs = 0) {
   const { db, keyDoc, uid, spec, dateKey, usageRef, searchCount } = ctx;
   const now = Date.now();
   const inTok = Math.max(0, Number(usage.promptTokens || 0));
@@ -911,6 +1081,9 @@ export async function recordGatewayUsage(ctx, usage) {
     db.collection('api_key_logs').add({
       uid,
       keyId: keyDoc.id,
+      endpoint: '/api/v1/chat/completions',
+      status: 200,
+      latencyMs: Math.max(0, Math.round(Number(latencyMs) || 0)),
       model: spec.id,
       inputTokens: inTok,
       outputTokens: outTok,

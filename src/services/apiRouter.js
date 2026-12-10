@@ -804,6 +804,7 @@ export const apiRouter = {
           text: serverResult?.text || '',
           model: serverResult?.model || (requestedTier === 'auto' ? autoTier : requestedTier),
           provider: serverResult?.provider || 'Zulora AI',
+          ...(serverResult?.tokenUsage ? { tokenUsage: serverResult.tokenUsage } : {}),
           ...(mergedSources.length ? { sources: mergedSources } : {}),
           ...(mergedImages.length ? { images: mergedImages } : {})
         };

@@ -793,7 +793,7 @@ async function tryOpenAiProvider(provider, messages, options = {}) {
           model: modelName,
           messages,
           temperature: options.reasoning ? 0.6 : 0.7,
-          ...(options.stream ? { stream: true } : {}),
+          ...(options.stream ? { stream: true, ...(provider === 'groq' || provider === 'openrouter' ? { stream_options: { include_usage: true } } : {}) } : {}),
           ...(options.reasoning && provider === 'groq' && !modelName.includes('8b-instant')
             ? { max_completion_tokens: Math.min(requestedTokens, 16_384), reasoning_effort: 'high', reasoning_format: 'hidden' }
             : { max_tokens: modelMaxTokens })
@@ -824,7 +824,13 @@ async function tryOpenAiProvider(provider, messages, options = {}) {
           }
           if (typeof text === 'string' && (text.trim() || (options.stream && options.streamState?.sent))) {
             apiKeyPool.succeeded(provider, index);
-            return { text: text.trim(), tokenUsage, provider: `${config.label} (Key #${index + 1})`, model: modelName };
+            const inChars = messages.reduce((sum, m) => sum + String(m?.content || '').length, 0);
+            return {
+              text: text.trim(),
+              tokenUsage: normalizeTokenUsage(tokenUsage, inChars, text.trim().length),
+              provider: `${config.label} (Key #${index + 1})`,
+              model: modelName
+            };
           }
         }
         const errSnippet = await response.text().catch(() => '');
@@ -879,6 +885,7 @@ async function tryGemini(messages, options = {}) {
   const firstTokenTimeoutMs = options.timeoutMs || (model === 'gemini-4-hydrogen' ? 42_000 : isHeavy ? 32_000 : 8_000);
   const maxOutputTokens = options.maxTokens || (isHeavy ? CODE_GENERATION_MAX_TOKENS : 16_384);
 
+  let sawModelNotFound = false;
   for (const { key, index } of keys) {
     const startedAt = Date.now();
     let totalAccumulatedText = '';
@@ -901,12 +908,12 @@ async function tryGemini(messages, options = {}) {
 
       const { response } = await invokeGeminiTurn(baseContents, false);
       if (response.ok) {
-        options.onProvider?.('Google Gemini', model);
+        options.onProvider?.('Zulora AI', model);
         let data;
         let text = '';
         let finishReason = '';
         if (options.stream) {
-          let usageMetadata;
+          let usageMetadata = null;
           let groundingMetadata;
           text = await readProviderEventStream(
             response,
@@ -916,7 +923,7 @@ async function tryGemini(messages, options = {}) {
               options.onToken?.(token);
             },
             { sent: false },
-            usage => { usageMetadata = usage; },
+            usage => { usageMetadata = mergeGeminiUsage(usageMetadata, usage); },
             value => { groundingMetadata = value; },
             reason => { finishReason = reason; },
             { firstTokenTimeoutMs, chunkTimeoutMs: 35_000 }
@@ -929,7 +936,7 @@ async function tryGemini(messages, options = {}) {
         }
 
         totalAccumulatedText = text || '';
-        let latestUsage = data.usageMetadata;
+        let latestUsage = data.usageMetadata || null;
         const grounding = data.candidates?.[0]?.groundingMetadata || {};
         const chunks = grounding.groundingChunks || [];
         const sources = chunks.map(chunk => chunk.web && ({ title: chunk.web.title || chunk.web.uri, url: chunk.web.uri })).filter(Boolean);
@@ -950,6 +957,7 @@ async function tryGemini(messages, options = {}) {
             let contText = '';
             let contFinish = '';
             if (options.stream) {
+              let contUsage = null;
               contText = await readProviderEventStream(
                 contRes,
                 event => event.candidates?.[0]?.content?.parts?.map(part => part.text || '').join(''),
@@ -958,16 +966,17 @@ async function tryGemini(messages, options = {}) {
                   options.onToken?.(token);
                 },
                 { sent: false },
-                usage => { if (usage) latestUsage = usage; },
+                usage => { contUsage = mergeGeminiUsage(contUsage, usage); },
                 undefined,
                 reason => { contFinish = reason; },
                 { firstTokenTimeoutMs, chunkTimeoutMs: 35_000 }
               );
+              if (contUsage) latestUsage = sumGeminiUsage(latestUsage, contUsage);
             } else {
               const contData = await contRes.json();
               contText = contData.candidates?.[0]?.content?.parts?.map(part => part.text || '').join('') || '';
               contFinish = contData.candidates?.[0]?.finishReason || '';
-              if (contData.usageMetadata) latestUsage = contData.usageMetadata;
+              if (contData.usageMetadata) latestUsage = sumGeminiUsage(latestUsage, contData.usageMetadata);
             }
             if (!contText) break;
             totalAccumulatedText += contText;
@@ -979,12 +988,19 @@ async function tryGemini(messages, options = {}) {
 
         if (totalAccumulatedText || (options.stream && turnStreamState.sent)) {
           apiKeyPool.succeeded('gemini', index, Date.now() - startedAt);
-          return { text: totalAccumulatedText, tokenUsage: normalizeTokenUsage(latestUsage), provider: `Zulora Engine (Node #${index + 1})`, model, sources };
+          const inChars = messages.reduce((sum, m) => sum + String(m?.content || '').length, 0) + (parts.length * 1024);
+          return {
+            text: totalAccumulatedText,
+            tokenUsage: normalizeTokenUsage(latestUsage, inChars, totalAccumulatedText.length),
+            provider: `Zulora Engine (Key #${index + 1})`,
+            model,
+            sources
+          };
         }
       }
       console.warn(`Google Gemini (${model}) text request failed with HTTP ${response.status}.`);
       if (response.status === 404) {
-        // Model alias unavailable on endpoint; switch immediately without cooling healthy keys
+        sawModelNotFound = true;
         apiKeyPool.advance('gemini', index);
         break;
       }
@@ -1065,7 +1081,7 @@ async function tryGeminiWithModelFallback(messages, options = {}) {
             : [preferredModel])
     : [...new Set([preferredModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite'])].slice(0, 2);
 
-  // Pass 1: Try up to 3 healthy/cooling keys on the preferred model first
+  // Pass 1: Rotate across healthy & cooling keys on the exact selected model
   const primaryResult = await tryGemini(messages, {
     ...options,
     model: preferredModel,
@@ -1073,8 +1089,14 @@ async function tryGeminiWithModelFallback(messages, options = {}) {
   });
   if (primaryResult) return primaryResult;
 
-  // Pass 2: Try remaining allowed Gemini model cleanly and tag as fallback
+  // Never switch away from an explicitly chosen model mid-task unless explicitly allowed or stream has not started and fallback was requested
+  if (options.strictModel && !options.allowModelFallback) {
+    return null;
+  }
+
+  // Pass 2 (only in Auto mode or when fallback explicitly enabled)
   for (const model of fallbackList.filter(m => m !== preferredModel)) {
+    if (options.stream && options.streamState?.sent) break;
     const result = await tryGemini(messages, {
       ...options,
       model,
@@ -1332,12 +1354,14 @@ async function generateChat(body, streamOptions = {}) {
   const groqModel = 'llama-3.3-70b-versatile';
 
   // Auto Mode: fast lightweight queries -> Gemini 3.5 Flash Lite first; complex/coding/reasoning/research/vision -> Gemini 3.8 Flash (65k tokens).
-  // Strict Account Pinning: stay strictly on selected provider/account without cross-provider jumps when failover is disabled.
-  const order = (vision || (strictAccount && !allowMultiAccountFailover && (isDirectGemini || requestedPreference === 'gemini')))
+  // Strict Model & Account Pinning: keep user's explicitly selected model without switching to Groq/OpenRouter unless allowModelFallback is set.
+  const order = (vision || ((strictModel || (strictAccount && !allowMultiAccountFailover)) && !body.allowModelFallback && (isDirectGemini || requestedPreference === 'gemini')))
     ? ['gemini']
-    : requestedPreference === 'auto'
-      ? (isHeavyTask || wantsWebSearch ? ['gemini', 'openrouter', 'groq'] : ['gemini', 'groq', 'openrouter'])
-      : chooseChatOrder(preference);
+    : strictModel && !body.allowModelFallback
+      ? [chooseChatOrder(preference)[0]]
+      : requestedPreference === 'auto'
+        ? (isHeavyTask || wantsWebSearch ? ['gemini', 'openrouter', 'groq'] : ['gemini', 'groq', 'openrouter'])
+        : chooseChatOrder(preference);
 
   const geminiTimeoutMs = geminiModel === 'gemini-4-hydrogen'
     ? 42_000
@@ -1898,11 +1922,48 @@ async function generateVideo(body, onProgress = () => {}) {
   throw new Error('Pollinations, Replicate, Hugging Face, and Fal AI video providers are unavailable. Configure the matching server API keys, then retry.');
 }
 
-function normalizeTokenUsage(usage) {
-  if (!usage || typeof usage !== 'object') return undefined;
-  const inputTokens = Math.max(0, Number(usage.promptTokenCount ?? usage.prompt_tokens ?? usage.inputTokens) || 0);
-  const outputTokens = Math.max(0, Number(usage.candidatesTokenCount ?? usage.completion_tokens ?? usage.outputTokens) || 0);
-  const totalTokens = Math.max(0, Number(usage.totalTokenCount ?? usage.total_tokens ?? usage.totalTokens) || inputTokens + outputTokens);
+function mergeGeminiUsage(prev, next) {
+  if (!next || typeof next !== 'object') return prev || null;
+  const p = prev || {};
+  const promptTokenCount = Math.max(Number(p.promptTokenCount) || 0, Number(next.promptTokenCount ?? next.prompt_tokens ?? next.inputTokens) || 0);
+  const nextOut = (Number(next.candidatesTokenCount) || 0) + (Number(next.thoughtsTokenCount) || 0);
+  const prevOut = Number(p.candidatesTokenCount) || 0;
+  const candidatesTokenCount = Math.max(prevOut, nextOut, Number(next.completion_tokens ?? next.outputTokens) || 0);
+  const totalTokenCount = Math.max(Number(p.totalTokenCount) || 0, Number(next.totalTokenCount ?? next.total_tokens ?? next.totalTokens) || 0, promptTokenCount + candidatesTokenCount);
+  return { promptTokenCount, candidatesTokenCount, totalTokenCount };
+}
+
+function sumGeminiUsage(a, b) {
+  if (!a) return b || null;
+  if (!b) return a || null;
+  const promptTokenCount = (Number(a.promptTokenCount) || 0) + (Number(b.promptTokenCount) || 0);
+  const candidatesTokenCount = (Number(a.candidatesTokenCount) || 0) + (Number(b.candidatesTokenCount) || 0) + (Number(b.thoughtsTokenCount) || 0);
+  return {
+    promptTokenCount,
+    candidatesTokenCount,
+    totalTokenCount: Math.max((Number(a.totalTokenCount) || 0) + (Number(b.totalTokenCount) || 0), promptTokenCount + candidatesTokenCount)
+  };
+}
+
+function normalizeTokenUsage(usage, fallbackInputChars = 0, fallbackOutputChars = 0) {
+  const u = usage && typeof usage === 'object' ? usage : {};
+  let inputTokens = Math.max(0, Number(u.promptTokenCount ?? u.prompt_tokens ?? u.inputTokens) || 0);
+  let outputTokens = Math.max(
+    0,
+    (Number(u.candidatesTokenCount ?? u.completion_tokens ?? u.outputTokens) || 0) +
+      (Number(u.thoughtsTokenCount) || 0)
+  );
+  let totalTokens = Math.max(0, Number(u.totalTokenCount ?? u.total_tokens ?? u.totalTokens) || 0);
+  if (!inputTokens && fallbackInputChars > 0) {
+    inputTokens = Math.max(1, Math.ceil(fallbackInputChars / 4));
+  }
+  if (!outputTokens && totalTokens > inputTokens) {
+    outputTokens = totalTokens - inputTokens;
+  }
+  if (!outputTokens && fallbackOutputChars > 0) {
+    outputTokens = Math.max(1, Math.ceil(fallbackOutputChars / 4));
+  }
+  totalTokens = Math.max(totalTokens, inputTokens + outputTokens);
   if (!totalTokens) return undefined;
   return { inputTokens, outputTokens, totalTokens };
 }
