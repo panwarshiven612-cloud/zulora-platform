@@ -152,14 +152,26 @@ function UserManagement() {
 
   const changeUserPlan = async (uid, newPlan) => {
     setUpdatingId(uid);
-    const isPro = newPlan === 'pro' || newPlan === 'ultra' || newPlan === 'enterprise';
+    const isUltra = newPlan === 'ultra' || newPlan === 'enterprise';
+    const isPro = newPlan === 'pro' || isUltra;
+    const planTier = newPlan === 'ultra' ? 'Ultra Pro Max' : newPlan === 'enterprise' ? 'Enterprise' : newPlan === 'pro' ? 'Pro' : 'Free Tier';
+    const now = Date.now();
     try {
       await updateDoc(doc(db, 'users', uid), { 
         plan: newPlan, 
-        isPro, 
-        planUpdatedAt: Date.now() 
+        tier: newPlan,
+        planTier,
+        isPro,
+        proMax: isUltra,
+        planUpdatedAt: now,
+        ...(isPro ? { proActivatedAt: now } : {})
       });
-      setUsers(prev => prev.map(u => u.id === uid ? { ...u, plan: newPlan, isPro } : u));
+      // Immediately synchronize all API keys owned by this user so gateway limits unlock right away
+      const apiKeysSnap = await getDocs(query(collection(db, 'api_keys'), where('uid', '==', uid))).catch(() => ({ docs: [] }));
+      await Promise.all(
+        (apiKeysSnap.docs || []).map(kDoc => updateDoc(kDoc.ref, { planTier: newPlan, updatedAt: now }).catch(() => {}))
+      );
+      setUsers(prev => prev.map(u => u.id === uid ? { ...u, plan: newPlan, tier: newPlan, planTier, isPro } : u));
     } catch (e) {
       alert('Failed to change plan: ' + e.message);
     } finally {
@@ -774,21 +786,85 @@ function PaymentsTab() {
 
   useEffect(() => {
     setLoading(true);
-    try {
-      const q = query(collection(db, 'transactions'), orderBy('createdAt', 'desc'), limit(100));
-      const unsubscribe = onSnapshot(q, (snap) => {
-        setTransactions(snap.docs.map(d => ({ id: d.id, ...d.data() })));
-        setLoading(false);
-      }, (err) => {
-        console.warn('Real-time payments listener fallback:', err);
-        getDocs(q).then(snap => {
-          setTransactions(snap.docs.map(d => ({ id: d.id, ...d.data() })));
-          setLoading(false);
-        }).catch(() => setLoading(false));
+    let txRows = [];
+    let walletRows = [];
+    let utrRows = [];
+    let utrLogRows = [];
+    const mergeAll = () => {
+      const combined = [...txRows, ...walletRows, ...utrRows, ...utrLogRows].sort((a, b) => {
+        const ta = a.createdAt?.seconds ? a.createdAt.seconds * 1000 : Number(a.createdAt || a.submittedAt || 0);
+        const tb = b.createdAt?.seconds ? b.createdAt.seconds * 1000 : Number(b.createdAt || b.submittedAt || 0);
+        return tb - ta;
       });
-      return () => unsubscribe();
+      setTransactions(combined);
+      setLoading(false);
+    };
+
+    const unsubs = [];
+    try {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'transactions'), orderBy('createdAt', 'desc'), limit(80)),
+          snap => {
+            txRows = snap.docs.map(d => ({ id: d.id, _col: 'transactions', ...d.data() }));
+            mergeAll();
+          },
+          () => getDocs(query(collection(db, 'transactions'), limit(80))).then(s => {
+            txRows = s.docs.map(d => ({ id: d.id, _col: 'transactions', ...d.data() }));
+            mergeAll();
+          }).catch(() => mergeAll())
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'walletRequests'), limit(80)),
+          snap => {
+            walletRows = snap.docs.map(d => {
+              const data = d.data() || {};
+              return {
+                id: d.id,
+                _col: 'walletRequests',
+                isWalletCredit: true,
+                email: data.userEmail || data.email || '—',
+                userId: data.userId || data.uid || '',
+                utr: data.utr || d.id,
+                plan: 'Ad Wallet Fund',
+                amount: Number(data.amount || 100),
+                status: data.status === 'approved' || data.status === 'success' ? 'success' : data.status || 'pending',
+                createdAt: data.createdAt || data.submittedAt || Date.now()
+              };
+            });
+            mergeAll();
+          },
+          () => mergeAll()
+        )
+      );
+      getDocs(query(collection(db, 'utr_requests'), limit(60))).then(s => {
+        utrRows = s.docs.map(d => {
+          const data = d.data() || {};
+          return { id: d.id, _col: 'utr_requests', ...data, userId: data.userId || data.uid || '' };
+        });
+        mergeAll();
+      }).catch(() => {});
+      getDocs(query(collection(db, 'payments', 'utr_logs', 'entries'), limit(60))).then(s => {
+        utrLogRows = s.docs.map(d => {
+          const data = d.data() || {};
+          return {
+            id: d.id,
+            _col: 'payments/utr_logs/entries',
+            userId: data.uid || '',
+            utr: data.utr || d.id,
+            plan: data.planTier || 'Pro',
+            amount: data.amount || 299,
+            status: data.status === 'activated' || data.status === 'success' ? 'success' : (data.status || 'pending'),
+            createdAt: data.submittedAt || Date.now()
+          };
+        });
+        mergeAll();
+      }).catch(() => {});
+      return () => unsubs.forEach(fn => { try { fn?.(); } catch {} });
     } catch (e) {
-      console.warn('Could not attach snapshot:', e);
+      console.warn('Could not attach UTR listeners:', e);
       setLoading(false);
     }
   }, []);
@@ -797,31 +873,67 @@ function PaymentsTab() {
     if (!tx.id) return;
     setActivatingId(tx.id);
     try {
+      const targetUid = tx.userId || tx.uid;
+      if (tx.isWalletCredit && targetUid) {
+        const creditAmt = Math.max(10, Number(tx.amount) || 100);
+        await adjustUserWallet(targetUid, creditAmt);
+        await updateDoc(doc(db, 'walletRequests', tx.id), {
+          status: 'approved',
+          verifiedAt: Date.now(),
+          verifiedBy: 'Admin Portal'
+        });
+        setTransactions(prev => prev.map(t => t.id === tx.id ? { ...t, status: 'success', verifiedAt: Date.now() } : t));
+        return;
+      }
+
       const planKey = (tx.plan || 'pro').toLowerCase().includes('ultra') ? 'ultra' : 'pro';
       
-      // 1. If userId exists, activate user document
-      if (tx.userId) {
-        await updateDoc(doc(db, 'users', tx.userId), {
+      // 1. If userId exists, activate user document and sync active API keys immediately
+      if (targetUid) {
+        await updateDoc(doc(db, 'users', targetUid), {
           plan: planKey,
           tier: planKey,
           planTier: planKey === 'ultra' ? 'Ultra Pro Max' : 'Pro',
           isPro: true,
+          proMax: planKey === 'ultra',
+          proActivatedAt: Date.now(),
           planUpdatedAt: Date.now(),
           lastVerifiedUtr: tx.utr || tx.transactionId || ''
         });
+        const keysSnap = await getDocs(query(collection(db, 'api_keys'), where('uid', '==', targetUid))).catch(() => ({ docs: [] }));
+        await Promise.all((keysSnap.docs || []).map(k => updateDoc(k.ref, { planTier: planKey, updatedAt: Date.now() }).catch(() => {})));
       }
 
-      // 2. Mark transaction as success and verified
-      await updateDoc(doc(db, 'transactions', tx.id), {
-        status: 'success',
-        verifiedAt: Date.now(),
-        verifiedBy: 'Admin Portal'
-      });
+      // 2. Mark source document as success/verified
+      const colName = tx._col || 'transactions';
+      if (colName === 'payments/utr_logs/entries') {
+        await updateDoc(doc(db, 'payments', 'utr_logs', 'entries', tx.id), { status: 'activated', verifiedAt: Date.now(), verifiedBy: 'Admin Portal' }).catch(() => {});
+      } else {
+        await updateDoc(doc(db, colName, tx.id), { status: 'success', verifiedAt: Date.now(), verifiedBy: 'Admin Portal' }).catch(() => {});
+      }
 
       // Update local state immediately
       setTransactions(prev => prev.map(t => t.id === tx.id ? { ...t, status: 'success', verifiedAt: Date.now() } : t));
     } catch (e) {
-      alert('Failed to verify and activate subscription: ' + e.message);
+      alert('Failed to verify and activate submission: ' + e.message);
+    } finally {
+      setActivatingId('');
+    }
+  };
+
+  const rejectUtr = async (tx) => {
+    if (!tx.id) return;
+    setActivatingId(tx.id);
+    try {
+      const colName = tx._col || 'transactions';
+      if (colName === 'payments/utr_logs/entries') {
+        await updateDoc(doc(db, 'payments', 'utr_logs', 'entries', tx.id), { status: 'rejected', verifiedAt: Date.now() }).catch(() => {});
+      } else {
+        await updateDoc(doc(db, colName, tx.id), { status: 'rejected', verifiedAt: Date.now() }).catch(() => {});
+      }
+      setTransactions(prev => prev.map(t => t.id === tx.id ? { ...t, status: 'rejected' } : t));
+    } catch (e) {
+      alert('Failed to reject UTR: ' + e.message);
     } finally {
       setActivatingId('');
     }
@@ -937,17 +1049,30 @@ function PaymentsTab() {
                     <td className="px-4 py-3 text-right">
                       {isSuccess ? (
                         <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                          <Check className="w-3.5 h-3.5" /> Activated
+                          <Check className="w-3.5 h-3.5" /> {tx.isWalletCredit ? 'Wallet Credited' : 'Activated'}
+                        </span>
+                      ) : tx.status === 'rejected' ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-rose-500">
+                          Rejected
                         </span>
                       ) : (
-                        <button
-                          onClick={() => verifyAndActivate(tx)}
-                          disabled={activatingId === tx.id}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold transition shadow-xs active:scale-95"
-                        >
-                          {activatingId === tx.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                          Verify & Activate
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            onClick={() => verifyAndActivate(tx)}
+                            disabled={activatingId === tx.id}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold transition shadow-xs active:scale-95"
+                          >
+                            {activatingId === tx.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                            {tx.isWalletCredit ? 'Credit Wallet' : 'Verify & Activate'}
+                          </button>
+                          <button
+                            onClick={() => rejectUtr(tx)}
+                            disabled={activatingId === tx.id}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold border border-rose-200 dark:bg-rose-950/40 dark:border-rose-900/50 dark:text-rose-300"
+                          >
+                            Reject
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>

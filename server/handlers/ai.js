@@ -40,7 +40,9 @@ const GEMINI_CHAT_MODEL_FALLBACKS = Object.freeze([
 ]);
 const HYDROGEN_DAILY_LIMITS = Object.freeze({ free: 5, pro: 20, ultra: 50 });
 const CHAT_WINDOW_MS = 4 * 60 * 60 * 1000;
-const CHAT_REQUEST_LIMIT = 60;
+const CHAT_REQUEST_LIMITS = Object.freeze({ free: 60, pro: 120, ultra: 300 });
+const CHAT_REQUEST_LIMIT = CHAT_REQUEST_LIMITS.free;
+const getChatRequestLimit = tier => CHAT_REQUEST_LIMITS[String(tier || 'free').toLowerCase()] || CHAT_REQUEST_LIMITS.free;
 const TOKEN_LIMITS = { free: 70_000, pro: 200_000, ultra: 8_000_000 };
 const CODE_GENERATION_MAX_TOKENS = 65_536;
 const maskClientChatMetadata = (output, preference) => ({
@@ -385,10 +387,11 @@ function tokenUsageState(profile, now = Date.now()) {
     .map(Number).filter(timestamp => Number.isFinite(timestamp) && timestamp <= now && timestamp > now - CHAT_WINDOW_MS).sort((left, right) => left - right);
   const chatResetAt = chatRequestTimes.length ? chatRequestTimes[0] + CHAT_WINDOW_MS : now;
   const limit = TOKEN_LIMITS[tier];
+  const chatLimit = getChatRequestLimit(tier);
   return {
     usage: { ...usage, tokenEvents, tokenUsed: current, tokenWindowStart: windowStart, chatRequestTimes },
     tier, current, limit, windowStart, resetAt: tokenResetAt,
-    chatRequestTimes, chatResetAt, chatRemaining: Math.max(0, CHAT_REQUEST_LIMIT - chatRequestTimes.length),
+    chatRequestTimes, chatResetAt, chatLimit, chatRemaining: Math.max(0, chatLimit - chatRequestTimes.length),
     allowed: current < limit
   };
 }
@@ -443,7 +446,7 @@ async function incrementTokenUsage(uid, estimatedTokens = 1000, allowOverage = f
       usedPercent: Math.max(0, Math.min(100, Math.floor((nextTokenCount / state.limit) * 100))),
       resetAt: activeTokenEvents.length ? new Date(activeTokenEvents[0].timestamp + TOKEN_WINDOW_MS).toISOString() : new Date(Date.now()).toISOString(),
       chatCount: state.chatRequestTimes.length,
-      chatLimit: CHAT_REQUEST_LIMIT,
+      chatLimit: state.chatLimit,
       chatRemaining: state.chatRemaining,
       chatResetAt: state.chatResetAt ? new Date(state.chatResetAt).toISOString() : null,
       planTier: state.tier
@@ -526,11 +529,11 @@ async function registerPromptAttempt(uid, estimatedTokens = 9_000, allowOverage 
       return { allowed: true, reservationId: null, fallback: true };
     }
     const state = tokenUsageState(profile, now);
-    if (state.chatRequestTimes.length >= CHAT_REQUEST_LIMIT) {
+    if (state.chatRequestTimes.length >= state.chatLimit) {
       await fetchWithTimeout(`${firestoreRoot()}:rollback`, {
         method: 'POST', headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ transaction })
       }, 8_000).catch(() => {});
-      return { allowed: false, requestLimit: true, chatRemaining: 0, chatCount: state.chatRequestTimes.length, chatLimit: CHAT_REQUEST_LIMIT, chatResetAt: new Date(state.chatResetAt).toISOString() };
+      return { allowed: false, requestLimit: true, chatRemaining: 0, chatCount: state.chatRequestTimes.length, chatLimit: state.chatLimit, chatResetAt: new Date(state.chatResetAt).toISOString() };
     }
     const reservationTokens = Math.max(1, Math.min(40_000, Math.ceil(Number(estimatedTokens) || 9_000)));
     if (state.current + reservationTokens > state.limit && !allowOverage) {
@@ -562,7 +565,7 @@ async function registerPromptAttempt(uid, estimatedTokens = 9_000, allowOverage 
     }, 8_000);
     if (commit.ok) return {
       allowed: true, reservationId, chatCount: chatRequestTimes.length,
-      chatLimit: CHAT_REQUEST_LIMIT, chatRemaining: Math.max(0, CHAT_REQUEST_LIMIT - chatRequestTimes.length),
+      chatLimit: state.chatLimit, chatRemaining: Math.max(0, state.chatLimit - chatRequestTimes.length),
       chatResetAt: new Date(chatRequestTimes[0] + CHAT_WINDOW_MS).toISOString(),
       usedTokens: tokenCount, tokenLimit: state.limit,
       resetAt: new Date(tokenEvents[0]?.timestamp + TOKEN_WINDOW_MS).toISOString(),
@@ -640,7 +643,7 @@ export async function getTokenUsageStatus(uid) {
     resetAt: new Date(state.resetAt).toISOString(),
     blocked: !state.allowed,
     chatCount: state.chatRequestTimes.length,
-    chatLimit: CHAT_REQUEST_LIMIT,
+    chatLimit: state.chatLimit,
     chatRemaining: state.chatRemaining,
     chatResetAt: state.chatRequestTimes.length ? new Date(state.chatResetAt).toISOString() : null,
     tier: state.tier
@@ -1070,18 +1073,17 @@ async function enforceHydrogenDailyQuota(uid) {
 
 async function tryGeminiWithModelFallback(messages, options = {}) {
   const preferredModel = options.model || GEMINI_FLASH_MODEL;
-  // Cap model fallback list to max 2 fast candidates and never silently drop strict 4 Hydrogen / 3.8 to 3.5 Lite
   const fallbackList = options.strictModel
     ? (preferredModel === 'gemini-4-hydrogen'
-        ? ['gemini-4-hydrogen', 'gemini-3.8-flash']
+        ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash']
         : preferredModel === 'gemini-3.8-flash'
-          ? ['gemini-3.8-flash', 'gemini-3.6-flash']
+          ? ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']
           : preferredModel === 'gemini-3.6-flash'
-            ? ['gemini-3.6-flash', 'gemini-3.8-flash']
-            : [preferredModel])
-    : [...new Set([preferredModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite'])].slice(0, 2);
+            ? ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
+            : [preferredModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite'])
+    : [...new Set([preferredModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite'])];
 
-  // Pass 1: Rotate across healthy & cooling keys on the exact selected model
+  // Pass 1: Rotate across all healthy & cooling keys (7+ keys) on the exact selected model
   const primaryResult = await tryGemini(messages, {
     ...options,
     model: preferredModel,
@@ -1089,12 +1091,12 @@ async function tryGeminiWithModelFallback(messages, options = {}) {
   });
   if (primaryResult) return primaryResult;
 
-  // Never switch away from an explicitly chosen model mid-task unless explicitly allowed or stream has not started and fallback was requested
-  if (options.strictModel && !options.allowModelFallback) {
+  // Never switch mid-stream after tokens have already been emitted
+  if (options.stream && options.streamState?.sent) {
     return null;
   }
 
-  // Pass 2 (only in Auto mode or when fallback explicitly enabled)
+  // Pass 2: Pre-token failover to secondary Gemini tier when ALL keys on primary exhausted cleanly
   for (const model of fallbackList.filter(m => m !== preferredModel)) {
     if (options.stream && options.streamState?.sent) break;
     const result = await tryGemini(messages, {
@@ -1117,10 +1119,10 @@ async function tryPollinationsText(messages, options = {}) {
   try {
     const userPrompt = [...(Array.isArray(messages) ? messages : [])].reverse().find(m => m.role === 'user')?.content || '';
     const sysPrompt = (Array.isArray(messages) ? messages : []).find(m => m.role === 'system')?.content || '';
-    const combined = sysPrompt ? `${sysPrompt}\n\nUser: ${userPrompt}` : userPrompt;
+    const combined = sysPrompt ? `${sysPrompt.slice(0, 1200)}\n\nUser: ${userPrompt}` : userPrompt;
     if (!combined.trim()) return null;
     const url = `https://text.pollinations.ai/${encodeURIComponent(combined.slice(0, 3500))}?model=mistral`;
-    const res = await fetchWithTimeout(url, { method: 'GET', signal: options.signal }, options.stream ? 2_000 : 15_000);
+    const res = await fetchWithTimeout(url, { method: 'GET', signal: options.signal }, 12_000);
     if (res.ok) {
       const text = await res.text();
       if (typeof text === 'string' && text.trim()) {
@@ -1353,15 +1355,13 @@ async function generateChat(body, streamOptions = {}) {
       : 'gemini-3.8-flash';
   const groqModel = 'llama-3.3-70b-versatile';
 
-  // Auto Mode: fast lightweight queries -> Gemini 3.5 Flash Lite first; complex/coding/reasoning/research/vision -> Gemini 3.8 Flash (65k tokens).
-  // Strict Model & Account Pinning: keep user's explicitly selected model without switching to Groq/OpenRouter unless allowModelFallback is set.
-  const order = (vision || ((strictModel || (strictAccount && !allowMultiAccountFailover)) && !body.allowModelFallback && (isDirectGemini || requestedPreference === 'gemini')))
+  // Auto Mode: fast lightweight queries -> Gemini 3.5 Flash Lite + Groq LPU; complex/coding/reasoning/research/vision -> Gemini 3.8 Flash (65k tokens).
+  // Strict Account Pinning protects single-account isolation; if no token has emitted and primary cluster exhausted, rotate seamlessly to Groq/OpenRouter LPU clusters.
+  const order = (vision || (strictAccount && !allowMultiAccountFailover && (isDirectGemini || requestedPreference === 'gemini')))
     ? ['gemini']
-    : strictModel && !body.allowModelFallback
-      ? [chooseChatOrder(preference)[0]]
-      : requestedPreference === 'auto'
-        ? (isHeavyTask || wantsWebSearch ? ['gemini', 'openrouter', 'groq'] : ['gemini', 'groq', 'openrouter'])
-        : chooseChatOrder(preference);
+    : requestedPreference === 'auto'
+      ? (isHeavyTask || wantsWebSearch ? ['gemini', 'openrouter', 'groq'] : ['gemini', 'groq', 'openrouter'])
+      : chooseChatOrder(preference);
 
   const geminiTimeoutMs = geminiModel === 'gemini-4-hydrogen'
     ? 42_000
@@ -2142,11 +2142,11 @@ export default async function handler(req, res) {
         usedTokens: bucket.current, tokenLimit: bucket.limit,
         resetAt: new Date(bucket.resetAt).toISOString(), tier: bucket.tier,
         chatCount: bucket.chatRequestTimes.length,
-        chatLimit: CHAT_REQUEST_LIMIT,
+        chatLimit: bucket.chatLimit,
         chatRemaining: bucket.chatRemaining,
         chatResetAt: bucket.chatRequestTimes.length ? new Date(bucket.chatResetAt).toISOString() : null
       };
-      if (type === 'chat' && bucket.chatRemaining <= 0) return rejectRequest(429, 'You have used all 60 chat requests in this rolling 4-hour window.', { upgradeRequired: false, usage: { ...status, blocked: true } });
+      if (type === 'chat' && bucket.chatRemaining <= 0) return rejectRequest(429, `You have used all ${bucket.chatLimit} chat requests in this rolling 4-hour window.`, { upgradeRequired: false, usage: { ...status, blocked: true } });
       if (!bucket.allowed && !flagshipRequest) return rejectRequest(429, 'Your four-hour AI credit allocation is used. It refreshes automatically as earlier usage expires.', { upgradeRequired: false, usage: { ...status, blocked: true } });
       return json(res, 200, { allowance: { type, allowed: true, planTier: before.planTier, usage: { ...status, blocked: false } } });
     }
@@ -2201,7 +2201,7 @@ export default async function handler(req, res) {
           // token-state preflight round trips.
           const promptRate = await registerPromptAttempt(uid, estimatedReservationTokens(body), flagshipRequest);
           if (!promptRate.allowed) {
-            if (promptRate.requestLimit) return rejectRequest(429, 'You have used all 60 chat requests in this rolling 4-hour window.', { upgradeRequired: false, usage: { blocked: true, ...promptRate } });
+            if (promptRate.requestLimit) return rejectRequest(429, `You have used all ${promptRate.chatLimit || CHAT_REQUEST_LIMIT} chat requests in this rolling 4-hour window.`, { upgradeRequired: false, usage: { blocked: true, ...promptRate } });
             return rejectRequest(429, 'Your four-hour AI credit allocation is used. It refreshes automatically as earlier usage expires.', { upgradeRequired: false, usage: { blocked: true, ...promptRate } });
           }
           chatReservationId = promptRate.reservationId || null;

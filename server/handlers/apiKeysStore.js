@@ -515,6 +515,30 @@ export async function adminMutateKey(action, { keyId, uid, bonusTokens = 100_000
     await db.collection('api_keys').doc(keyId).update({ isActive: false, updatedAt: Date.now() });
     return { ok: true };
   }
+  if (action === 'sync-user-plan' && uid) {
+    const rawPlan = String(payload?.plan || payload?.planTier || 'pro').toLowerCase();
+    const isUltra = rawPlan.includes('ultra') || rawPlan.includes('max') || rawPlan.includes('enterprise');
+    const isProTier = isUltra || rawPlan.includes('pro');
+    const normalizedTier = isUltra ? 'ultra' : isProTier ? 'pro' : 'free';
+    const planLabel = isUltra ? 'Ultra Pro Max' : isProTier ? 'Pro' : 'Free Tier';
+    const now = Date.now();
+    await db.collection('users').doc(String(uid)).set({
+      plan: normalizedTier,
+      tier: normalizedTier,
+      planTier: planLabel,
+      isPro: isProTier,
+      proMax: isUltra,
+      planUpdatedAt: now,
+      ...(isProTier ? { proActivatedAt: now } : {})
+    }, { merge: true });
+    const keysSnap = await db.collection('api_keys').where('uid', '==', String(uid)).get().catch(() => ({ docs: [] }));
+    const batch = db.batch();
+    for (const kDoc of keysSnap.docs || []) {
+      batch.set(kDoc.ref, { planTier: normalizedTier, updatedAt: now }, { merge: true });
+    }
+    if ((keysSnap.docs || []).length > 0) await batch.commit();
+    return { ok: true, uid: String(uid), planTier: normalizedTier, syncedKeys: (keysSnap.docs || []).length };
+  }
   if (action === 'reset-quota' && uid) {
     const dateKey = todayUtcDate();
     await db.collection('api_key_usage').doc(`${uid}_${dateKey}`).set({

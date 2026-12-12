@@ -7,13 +7,26 @@ import GuestGateModal from './components/GuestGateModal';
 import TaskToastHost from './components/TaskToastHost';
 import TermsPage from './pages/TermsPage';
 import { useSeoMeta } from './hooks/useSeoMeta';
+import ZuloraLogo from './components/ZuloraLogo';
 
 import SearchEngineView from './components/SearchEngineView';
 
 const AIStudio = lazy(() => import('./pages/AIStudio'));
 const AdminPanel = lazy(() => import('./pages/admin/AdminPanel'));
 
-const LOGO_URL = 'https://i.postimg.cc/wxXPzmkp/file-00000000a3608208b2ebb7552f63ec28.png';
+// Silently warm lazy route chunks when browser is idle so route switches are near-instant
+if (typeof window !== 'undefined') {
+  const warm = () => {
+    import('./pages/AIStudio').catch(() => {});
+    import('./pages/admin/AdminPanel').catch(() => {});
+  };
+  if ('requestIdleCallback' in window) {
+    window.requestIdleCallback(warm, { timeout: 2500 });
+  } else {
+    setTimeout(warm, 1200);
+  }
+}
+
 const WORKSPACE_TABS = {
   '/dashboard': 'chat',
   '/chat': 'chat',
@@ -30,7 +43,7 @@ const AUTH_REQUIRED_PATHS = ['/image', '/video', '/brain', '/vault', '/studio', 
 const AppLoading = ({ label = 'Opening your workspace...' }) => (
   <main role="status" aria-live="polite" className="min-h-screen grid place-items-center bg-slate-50 text-slate-700 dark:bg-[#070b14] dark:text-slate-200">
     <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white/85 px-5 py-4 shadow-xl backdrop-blur-xl dark:border-slate-800 dark:bg-slate-900/85">
-      <img src={LOGO_URL} alt="" className="h-10 w-10 rounded-xl object-cover" />
+      <ZuloraLogo className="h-10 w-10 rounded-xl" />
       <span className="h-5 w-5 animate-spin rounded-full border-2 border-sky-500 border-t-transparent" />
       <span className="text-sm font-medium">{label}</span>
     </div>
@@ -93,7 +106,7 @@ export class AppErrorBoundary extends React.Component {
           className="min-h-screen grid place-items-center bg-slate-50 dark:bg-[#070b14]"
         >
           <div className="flex flex-col items-center gap-4 rounded-2xl border border-slate-200 bg-white/90 px-8 py-6 shadow-xl dark:border-slate-800 dark:bg-slate-900/90">
-            <img src={LOGO_URL} alt="Zulora AI" className="h-12 w-12 rounded-2xl object-cover" />
+            <ZuloraLogo className="h-12 w-12 rounded-2xl" />
             <span className="h-6 w-6 animate-spin rounded-full border-2 border-sky-500 border-t-transparent" />
             <span className="text-sm font-medium text-slate-600 dark:text-slate-300">
               Restoring your workspace…

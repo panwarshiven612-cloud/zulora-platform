@@ -93,6 +93,9 @@ import { formatZuloraModelDisplay } from '../lib/ai/models';
 import { WeatherSummaryCard, ProductShowcaseGrid, StructuredCalloutCard } from './chat/RichAnswerBlocks';
 import VideoHighlightClipper from './video/VideoHighlightClipper';
 import RemindersDrawer from './chat/RemindersDrawer';
+import ConnectorsModal from './ConnectorsModal';
+import ZuloraLogo from './ZuloraLogo';
+import { buildCustomConnectorsPrompt } from '../services/customConnectors';
 
 /* ============================================================
    CONSTANTS
@@ -498,7 +501,7 @@ MarkdownContent.displayName = 'MarkdownContent';
 const TypingIndicator = () => (
   <div className="flex items-start gap-3 animate-fade-slide">
     <div className="flex-shrink-0 w-8 h-8 rounded-xl overflow-hidden ring-2 ring-sky-500/30">
-      <img src={LOGO_URL} alt="Zulora AI" className="w-full h-full object-cover" />
+      <ZuloraLogo className="w-8 h-8 rounded-xl" />
     </div>
     <div className="glass-pearl dark:glass-dark rounded-2xl rounded-tl-sm px-4 py-3 flex items-center gap-2 border border-white/60 dark:border-slate-700/60">
       <span className="text-xs text-slate-500 dark:text-slate-400 mr-1">Thinking</span>
@@ -533,7 +536,7 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
             <User className="w-4 h-4 text-white" />
           </div>
         ) : (
-          <img src={LOGO_URL} alt="Zulora AI" className="w-full h-full object-cover" />
+          <ZuloraLogo className="w-8 h-8 rounded-xl" />
         )}
       </div>
 
@@ -859,9 +862,7 @@ const WelcomeScreen = ({ user, onSuggestion }) => (
     {/* Hero */}
     <div className="text-center space-y-3">
       <div className="relative inline-flex">
-        <div className="w-16 h-16 rounded-2xl overflow-hidden shadow-xl ring-2 ring-sky-500/30">
-          <img src={LOGO_URL} alt="Zulora" className="w-full h-full object-cover" />
-        </div>
+        <ZuloraLogo className="w-16 h-16 rounded-2xl shadow-xl ring-2 ring-sky-500/30" />
         <div className="absolute -inset-1.5 rounded-2xl bg-sky-500/20 blur-xl -z-10" />
       </div>
       <div className="space-y-1">
@@ -933,6 +934,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   const [swarmState, setSwarmState] = useState(null);
   const [swarmQuota, setSwarmQuota] = useState({ allowed: true, used: 0, limit: 5, remaining: 5, tierLabel: 'Free' });
   const [remindersOpen, setRemindersOpen] = useState(false);
+  const [connectorsOpen, setConnectorsOpen] = useState(false);
 
   const refreshSwarmQuota = useCallback(async () => {
     const effectiveIsPro = Boolean(isPro || userProfile?.isPro || /pro|ultra/i.test(String(userProfile?.planTier || userProfile?.tier || '')));
@@ -1957,6 +1959,10 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           personalMemoryContext = `==================================================\nPERSONAL BRAIN & ZULORA VAULT CONTEXT\n==================================================\n${memParts.join('\n')}\n==================================================`;
         }
       }
+      let customConnectorsPrompt = '';
+      if (!simpleQuery) {
+        customConnectorsPrompt = await buildCustomConnectorsPrompt(currentUser?.uid).catch(() => '');
+      }
       if (generationController.signal.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
       if (!simpleQuery) pushThinkingStep('Analyzing request...', 'done');
 
@@ -2262,9 +2268,9 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           contextMemory,
           aiBrain,
           userVault,
-          personalMemory: personalMemoryPrompt || personalMemoryContext,
+          personalMemory: [personalMemoryPrompt, personalMemoryContext, customConnectorsPrompt ? `ACTIVE CUSTOM CONNECTORS:\n${customConnectorsPrompt}` : ''].filter(Boolean).join('\n\n'),
           guestMode: Boolean(guestMode && !currentUser?.uid),
-          connectorContext: '',
+          connectorContext: customConnectorsPrompt,
           attachments: [...attachmentPayloads],
           onProgress: entry => pushThinkingStep(entry.label, entry.status, entry.detail),
           onToken: token => {
@@ -2745,6 +2751,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           onToggleSwarmMode={() => setSwarmMode(value => !value)}
           swarmBadgeLabel={(isPro || userProfile?.isPro || /pro|ultra/i.test(String(userProfile?.planTier || userProfile?.tier || ''))) ? '15x PRO' : `${swarmQuota.remaining}/5`}
           onOpenReminders={() => setRemindersOpen(true)}
+          onOpenConnectors={() => setConnectorsOpen(true)}
         />
 
         {/* ChatGPT-style bottom non-intrusive Ad Banner */}
@@ -2817,6 +2824,12 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         onClose={() => setRemindersOpen(false)}
         uid={currentUser?.uid}
       />
+      {connectorsOpen && (
+        <ConnectorsModal
+          currentUser={currentUser}
+          onClose={() => setConnectorsOpen(false)}
+        />
+      )}
     </div>
   );
 };

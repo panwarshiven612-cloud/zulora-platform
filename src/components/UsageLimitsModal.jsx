@@ -6,7 +6,7 @@ import { requestLimits } from '../services/generationApi';
 const TOKEN_WINDOW_MS = 4 * 60 * 60 * 1000;
 
 function localStatus(usage, tier) {
-  const tokenLimit = tier === 'ultra' ? 8_000_000 : tier === 'pro' ? 200_000 : 60_000;
+  const tokenLimit = tier === 'ultra' ? 8_000_000 : tier === 'pro' ? 200_000 : 70_000;
   const chatLimit = tier === 'ultra' ? 300 : tier === 'pro' ? 120 : 60;
   const now = Date.now();
   const start = Number(usage?.tokenWindowStart) || now;
@@ -60,7 +60,7 @@ export default function UsageLimitsModal({ isOpen, onClose }) {
   if (!isOpen) return null;
 
   const percent = Math.max(0, Math.min(100, Number(status?.usedPercent) || 0));
-  const tokenLimit = Number(status?.tokenLimit) || (tier === 'ultra' ? 8_000_000 : tier === 'pro' ? 200_000 : 60_000);
+  const tokenLimit = Number(status?.tokenLimit) || (tier === 'ultra' ? 8_000_000 : tier === 'pro' ? 200_000 : 70_000);
   const usedTokens = Math.max(0, Number(status?.usedTokens) || 0);
   const chatLimit = Number(status?.chatLimit) || (tier === 'ultra' ? 300 : tier === 'pro' ? 120 : 60);
   const chatRemaining = Math.max(0, Number(status?.chatRemaining ?? chatLimit - (Number(status?.chatCount) || 0)));

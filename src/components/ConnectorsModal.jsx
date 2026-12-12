@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays, Check, ChevronRight, Cloud, ExternalLink, FileSpreadsheet, HardDrive,
-  FileText, LoaderCircle, Mail, Plug, RefreshCw, ShieldCheck, Trash2, Unplug, Upload, X
+  FileText, LoaderCircle, Mail, Plug, Plus, RefreshCw, ShieldCheck, Trash2, Unplug, Upload, X, Globe, Compass
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { driveAuth } from '../config/firebaseDrive';
@@ -11,6 +11,14 @@ import {
 } from '../services/backgroundConnectorEngine';
 import { zuloraDriveService } from '../services/zuloraDriveService';
 import TelegramConnectCard from './TelegramConnectCard';
+import {
+  CUSTOM_CONNECTOR_TEMPLATES,
+  deleteCustomConnector,
+  listCustomConnectors,
+  saveCustomConnector,
+  testCustomConnectorEndpoint,
+  toggleCustomConnector
+} from '../services/customConnectors';
 
 const ICONS = {
   gmail: Mail,
@@ -48,6 +56,18 @@ export default function ConnectorsModal({ currentUser, reconnectProvider = '', o
   const [formMessage, setFormMessage] = useState('');
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState('');
+  const [activeSubTab, setActiveSubTab] = useState('apps');
+  const [customConnectors, setCustomConnectors] = useState([]);
+  const [customForm, setCustomForm] = useState({
+    name: '',
+    category: 'custom',
+    endpointUrl: '',
+    description: '',
+    authType: 'bearer',
+    headerName: 'Authorization',
+    headerValue: ''
+  });
+  const [testResult, setTestResult] = useState('');
   const driveFileInputRef = useRef(null);
 
   const refresh = useCallback(async () => {
@@ -72,6 +92,8 @@ export default function ConnectorsModal({ currentUser, reconnectProvider = '', o
       }
       catch (error) { setNotice(error.message); }
     } else { setDriveUsage({ usedBytes: 0, filesCount: 0 }); setDriveFiles([]); }
+    const savedCustom = await listCustomConnectors(currentUser?.uid).catch(() => []);
+    setCustomConnectors(savedCustom);
   }, [currentUser?.uid]);
 
   useEffect(() => {
@@ -216,8 +238,242 @@ export default function ConnectorsModal({ currentUser, reconnectProvider = '', o
         </div>
 
         <div className="max-h-[calc(92dvh-112px)] overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
+          {/* Connector Tabs */}
+          <div className="mb-4 flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200/80 bg-white/80 p-1.5 dark:border-slate-700/70 dark:bg-slate-900/70">
+            {[
+              { id: 'apps', label: 'Connected Apps', icon: Plug },
+              { id: 'browse', label: 'Browse Connectors', icon: Compass },
+              { id: 'custom', label: `Custom URL / MCP (${customConnectors.length})`, icon: Plus }
+            ].map(tab => {
+              const TabIcon = tab.icon;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveSubTab(tab.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                    activeSubTab === tab.id
+                      ? 'bg-gradient-to-r from-sky-500 to-blue-600 text-white shadow-sm'
+                      : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <TabIcon className="h-3.5 w-3.5" />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
           {notice && <div role="status" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">{notice}</div>}
           {reconnectProvider && <div role="status" className="mb-4 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-3 text-xs leading-relaxed text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-200">{reconnectProvider} needs fresh Google authorization. Zulora will try silent renewal after reload when Google permits it; select Reconnect below if Google requires interaction.</div>}
+
+          {activeSubTab === 'browse' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {CUSTOM_CONNECTOR_TEMPLATES.map(tpl => (
+                  <article key={tpl.templateId} className={`${cardClass} flex flex-col justify-between`}>
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="grid h-10 w-10 place-items-center rounded-xl bg-sky-50 text-sky-600 dark:bg-sky-950/50 dark:text-sky-300">
+                          <Globe className="h-5 w-5" />
+                        </div>
+                        <span className="rounded-full bg-sky-100 px-2.5 py-0.5 text-[10px] font-bold uppercase text-sky-700 dark:bg-sky-900/50 dark:text-sky-300">
+                          {tpl.badge}
+                        </span>
+                      </div>
+                      <h3 className="mt-3 text-sm font-bold text-slate-900 dark:text-white">{tpl.name}</h3>
+                      <p className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">{tpl.description}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomForm({
+                          name: tpl.name,
+                          category: tpl.category,
+                          endpointUrl: tpl.defaultUrl,
+                          description: tpl.description,
+                          authType: tpl.authType,
+                          headerName: tpl.headerName || 'Authorization',
+                          headerValue: ''
+                        });
+                        setTestResult('');
+                        setActiveSubTab('custom');
+                      }}
+                      className="mt-4 inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 px-3 py-2 text-xs font-bold text-white shadow-sm hover:brightness-110"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add & Configure
+                    </button>
+                  </article>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeSubTab === 'custom' && (
+            <div className="space-y-5">
+              <form
+                onSubmit={async e => {
+                  e.preventDefault();
+                  setBusy('custom-save');
+                  setNotice('');
+                  try {
+                    await saveCustomConnector(currentUser?.uid, customForm);
+                    setCustomConnectors(await listCustomConnectors(currentUser?.uid));
+                    setCustomForm({ name: '', category: 'custom', endpointUrl: '', description: '', authType: 'bearer', headerName: 'Authorization', headerValue: '' });
+                    setNotice('Custom connector saved & enabled for chat context.');
+                  } catch (err) {
+                    setNotice(err.message);
+                  } finally {
+                    setBusy('');
+                  }
+                }}
+                className={`${cardClass} space-y-3`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">Add Custom URL / MCP Connector</h3>
+                  <span className="text-[10px] font-semibold text-sky-600 dark:text-sky-400">Encrypted per user · Secrets never leaked in prompts</span>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <input
+                    required
+                    value={customForm.name}
+                    onChange={e => setCustomForm(f => ({ ...f, name: e.target.value }))}
+                    placeholder="Connector Name (e.g. YouTube Tools)"
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 outline-none focus:border-sky-400 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  />
+                  <select
+                    value={customForm.category}
+                    onChange={e => setCustomForm(f => ({ ...f, category: e.target.value }))}
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 outline-none focus:border-sky-400 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  >
+                    <option value="youtube">YouTube & Media</option>
+                    <option value="social">Social Media</option>
+                    <option value="developer">Developer / MCP</option>
+                    <option value="productivity">Productivity / Docs</option>
+                    <option value="custom">Custom Tool / Webhook</option>
+                  </select>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    required
+                    type="url"
+                    value={customForm.endpointUrl}
+                    onChange={e => setCustomForm(f => ({ ...f, endpointUrl: e.target.value }))}
+                    placeholder="https://api.example.com/v1 or MCP endpoint URL"
+                    className="min-w-[220px] flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-800 outline-none focus:border-sky-400 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const out = await testCustomConnectorEndpoint(customForm.endpointUrl);
+                      setTestResult(out.message);
+                    }}
+                    className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    Test URL
+                  </button>
+                </div>
+                {testResult && <p className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">{testResult}</p>}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <select
+                    value={customForm.authType}
+                    onChange={e => setCustomForm(f => ({ ...f, authType: e.target.value }))}
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  >
+                    <option value="none">No Auth</option>
+                    <option value="bearer">Bearer Token</option>
+                    <option value="api-key">API Key Header</option>
+                    <option value="custom-header">Custom Header</option>
+                  </select>
+                  {customForm.authType !== 'none' && (
+                    <>
+                      <input
+                        value={customForm.headerName}
+                        onChange={e => setCustomForm(f => ({ ...f, headerName: e.target.value }))}
+                        placeholder="Header name (e.g. x-api-key)"
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <input
+                        type="password"
+                        value={customForm.headerValue}
+                        onChange={e => setCustomForm(f => ({ ...f, headerValue: e.target.value }))}
+                        placeholder="Token / Secret (stored securely)"
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                    </>
+                  )}
+                </div>
+                <input
+                  value={customForm.description}
+                  onChange={e => setCustomForm(f => ({ ...f, description: e.target.value }))}
+                  placeholder="Short description of what this connector does (optional)"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+                <button
+                  type="submit"
+                  disabled={busy === 'custom-save'}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:brightness-110 disabled:opacity-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Save Custom Connector
+                </button>
+              </form>
+
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Saved Custom Connectors</h4>
+                {customConnectors.length === 0 ? (
+                  <p className="rounded-2xl border border-slate-200/80 bg-white/70 p-4 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900/50">
+                    No custom connectors added yet. Use the form above or Browse Connectors catalog.
+                  </p>
+                ) : (
+                  customConnectors.map(conn => (
+                    <div key={conn.id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white/85 p-3.5 dark:border-slate-800 dark:bg-slate-900/70">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-bold text-slate-900 dark:text-white">{conn.name}</span>
+                          <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold uppercase text-sky-700 dark:bg-sky-900/50 dark:text-sky-300">
+                            {conn.category}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">{conn.endpointUrl}</div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const updated = await toggleCustomConnector(currentUser?.uid, conn.id, !conn.enabled);
+                            setCustomConnectors(updated);
+                          }}
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                            conn.enabled
+                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300'
+                              : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                          }`}
+                        >
+                          {conn.enabled ? 'Active' : 'Paused'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const next = await deleteCustomConnector(currentUser?.uid, conn.id);
+                            setCustomConnectors(next);
+                          }}
+                          className="rounded-lg p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                          title="Delete custom connector"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {activeSubTab === 'apps' && (
+          <>
           {!connectorManager.clientConfigured && <div className="mb-4 rounded-xl border border-sky-200 bg-sky-50/80 px-3.5 py-3 text-xs leading-relaxed text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-200">Set <code className="font-bold">VITE_GOOGLE_CLIENT_ID</code> and enable Gmail, Calendar, Sheets, Forms, and Drive APIs plus the OAuth consent screen in Google Cloud. Zulora Drive uses its separate Firebase sign-in.</div>}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -302,6 +558,8 @@ export default function ConnectorsModal({ currentUser, reconnectProvider = '', o
           </div>
 
           <div className="mt-4 flex items-start gap-2 rounded-xl border border-slate-200/70 bg-white/60 p-3 text-[10px] leading-relaxed text-slate-500 dark:border-slate-700/70 dark:bg-slate-900/40 dark:text-slate-400"><ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-500" /><span>Short-lived Google access tokens are stored locally for this signed-in browser and renewed silently when Google allows it. They are cleared when you disconnect or sign out. Google Identity Services does not expose refresh tokens in its browser token flow.</span><ChevronRight className="mt-0.5 ml-auto h-3.5 w-3.5 shrink-0" /></div>
+          </>
+          )}
         </div>
       </section>
     </div>
