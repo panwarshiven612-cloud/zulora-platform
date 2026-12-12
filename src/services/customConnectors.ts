@@ -31,24 +31,64 @@ export interface ConnectorCatalogTemplate {
 
 export const CUSTOM_CONNECTOR_TEMPLATES: ConnectorCatalogTemplate[] = [
   {
+    templateId: 'instagram-publisher',
+    name: 'Instagram Auto-Post / Reels',
+    category: 'social',
+    defaultUrl: 'https://graph.facebook.com/v21.0/me/media',
+    description: 'Publish AI-generated visuals, reels, and captions to Instagram Business accounts via Graph API or webhook.',
+    authType: 'bearer',
+    headerName: 'Authorization',
+    badge: 'Instagram'
+  },
+  {
+    templateId: 'x-twitter-publisher',
+    name: 'X (Twitter) Auto-Poster',
+    category: 'social',
+    defaultUrl: 'https://api.x.com/2/tweets',
+    description: 'Post threads, announcements, and media cards straight to X/Twitter from Zulora AI workflows.',
+    authType: 'bearer',
+    headerName: 'Authorization',
+    badge: 'X / Twitter'
+  },
+  {
+    templateId: 'facebook-pages',
+    name: 'Facebook Pages Publisher',
+    category: 'social',
+    defaultUrl: 'https://graph.facebook.com/v21.0/me/feed',
+    description: 'Schedule and publish campaign posts, graphics, and updates to managed Facebook Pages.',
+    authType: 'bearer',
+    headerName: 'Authorization',
+    badge: 'Facebook'
+  },
+  {
+    templateId: 'linkedin-publisher',
+    name: 'LinkedIn Share API',
+    category: 'social',
+    defaultUrl: 'https://api.linkedin.com/v2/ugcPosts',
+    description: 'Auto-share articles, carousels, and launch announcements to LinkedIn profiles or company pages.',
+    authType: 'bearer',
+    headerName: 'Authorization',
+    badge: 'LinkedIn'
+  },
+  {
     templateId: 'youtube-data',
-    name: 'YouTube Data & Transcripts',
+    name: 'YouTube Data & Uploads',
     category: 'youtube',
     defaultUrl: 'https://www.googleapis.com/youtube/v3',
-    description: 'Connect YouTube API or transcript MCP server for channel analytics, captions, and video metadata.',
+    description: 'Connect YouTube API or transcript MCP server for channel analytics, captions, and video publishing.',
     authType: 'api-key',
     headerName: 'x-goog-api-key',
-    badge: 'Media'
+    badge: 'YouTube'
   },
   {
     templateId: 'social-webhook',
-    name: 'Social Media Publisher',
+    name: 'Unified Social Webhook (Make / Zapier / n8n)',
     category: 'social',
-    defaultUrl: 'https://api.example.com/webhooks/social',
-    description: 'Publish scheduled posts, threads, or reels directly to social scheduling tools and webhooks.',
+    defaultUrl: 'https://hook.eu2.make.com/your-social-webhook',
+    description: 'Dispatch captions, images, videos, and JSON payloads to any multi-platform social automation webhook.',
     authType: 'bearer',
     headerName: 'Authorization',
-    badge: 'Social'
+    badge: 'Webhook'
   },
   {
     templateId: 'github-mcp',
@@ -184,6 +224,57 @@ export async function testCustomConnectorEndpoint(endpointUrl: string): Promise<
       ok: false,
       status: 0,
       message: `Saved locally; browser CORS/preflight check returned: ${err?.message || 'unreachable from browser'}`
+    };
+  }
+}
+
+export async function dispatchCustomConnectorPayload(
+  connector: CustomConnectorRecord,
+  payload: { caption?: string; title?: string; mediaUrl?: string; link?: string; platform?: string }
+): Promise<{ ok: boolean; status: number; message: string }> {
+  const cleanUrl = String(connector?.endpointUrl || '').trim();
+  if (!/^https?:\/\/[^\s]+$/i.test(cleanUrl)) {
+    return { ok: false, status: 0, message: 'Connector endpoint URL is invalid.' };
+  }
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (connector.authType !== 'none' && connector.headerValue) {
+    const headerName = connector.headerName || (connector.authType === 'bearer' ? 'Authorization' : 'x-api-key');
+    const headerValue = connector.authType === 'bearer' && !/^bearer\s+/i.test(connector.headerValue)
+      ? `Bearer ${connector.headerValue}`
+      : connector.headerValue;
+    headers[headerName] = headerValue;
+  }
+  const body = {
+    source: 'zulora-ai',
+    connectorName: connector.name,
+    category: connector.category,
+    platform: payload.platform || connector.category,
+    title: payload.title || 'Zulora AI Post',
+    caption: payload.caption || '',
+    text: payload.caption || '',
+    mediaUrl: payload.mediaUrl || '',
+    link: payload.link || 'https://zulora.in',
+    timestamp: new Date().toISOString(),
+  };
+  try {
+    const res = await fetch(cleanUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+    return {
+      ok: res.ok,
+      status: res.status,
+      message: res.ok
+        ? `Dispatched cleanly to ${connector.name} (HTTP ${res.status})`
+        : `Endpoint returned HTTP ${res.status}`,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 0,
+      message: `Request blocked or timed out in browser: ${err?.message || 'network/CORS error'}`,
     };
   }
 }

@@ -19,6 +19,8 @@ import {
   Brain,
   Database,
   FolderOpen,
+  FolderKanban,
+  Layers,
   KeyRound,
   Shield,
   Gift,
@@ -320,6 +322,26 @@ export const Sidebar = ({
           >
             <Film className="w-3.5 h-3.5 text-indigo-500" />
             <span>Video Studio</span>
+          </button>
+          <button
+            onClick={() => {
+              setActiveTab('projects');
+              if (onCloseMobile) onCloseMobile();
+            }}
+            className="flex items-center gap-2 p-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-sky-50 dark:hover:bg-slate-900 border border-slate-200/60 dark:border-slate-800/60 transition-colors"
+          >
+            <FolderKanban className="w-3.5 h-3.5 text-cyan-500" />
+            <span>Projects</span>
+          </button>
+          <button
+            onClick={() => {
+              setActiveTab('artifacts');
+              if (onCloseMobile) onCloseMobile();
+            }}
+            className="flex items-center gap-2 p-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-sky-50 dark:hover:bg-slate-900 border border-slate-200/60 dark:border-slate-800/60 transition-colors"
+          >
+            <Layers className="w-3.5 h-3.5 text-emerald-500" />
+            <span>Artifacts</span>
           </button>
         </div>
         <button

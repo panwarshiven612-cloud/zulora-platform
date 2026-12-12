@@ -69,20 +69,37 @@ export const ImageGenerator = () => {
   const [assetNotice, setAssetNotice] = useState('');
   const generatingRef = useRef(false);
 
-  // Load previous generated images from Firestore / LocalStorage
+  // Load previous generated images from Firestore + local chat gallery cache
   const loadGallery = async () => {
-    if (!currentUser?.uid) return;
+    const uidKey = currentUser?.uid || 'guest';
+    let localItems = [];
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem(`zulora_image_gallery_${uidKey}`) : null;
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(parsed)) localItems = parsed.filter(item => item && typeof item === 'object' && item.url);
+    } catch { /* Ignore local cache parse errors. */ }
+
+    if (!currentUser?.uid) {
+      setGallery(localItems);
+      return;
+    }
     try {
       const items = await firestoreService.getUserAssets(currentUser.uid, 'image');
-      setGallery(Array.isArray(items) ? items.filter(item => item && typeof item === 'object') : []);
+      const remoteItems = Array.isArray(items) ? items.filter(item => item && typeof item === 'object' && item.url) : [];
+      const seen = new Set(remoteItems.map(item => item.url));
+      const merged = [...localItems.filter(item => !seen.has(item.url)), ...remoteItems];
+      setGallery(merged);
     } catch (error) {
       console.warn('Could not load image history:', error);
-      setGallery([]);
+      setGallery(localItems);
     }
   };
 
   useEffect(() => {
     loadGallery();
+    const onUpdated = () => { loadGallery(); };
+    if (typeof window !== 'undefined') window.addEventListener('zulora-toast', onUpdated);
+    return () => { if (typeof window !== 'undefined') window.removeEventListener('zulora-toast', onUpdated); };
   }, [currentUser?.uid]);
 
   const handleGenerate = async () => {

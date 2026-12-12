@@ -28,9 +28,69 @@ export function detectRequestedExportFormats(prompt: string): ExportFileKind[] {
   if (/\b(?:docx|word\s+doc(?:ument)?|\.docx)\b/.test(text)) kinds.push('docx');
   if (/\b(?:xlsx|excel|spreadsheet|\.xlsx)\b/.test(text)) kinds.push('xlsx');
   if (/\b(?:pptx|powerpoint|slides?|presentation|\.pptx|deck)\b/.test(text)) kinds.push('pptx');
-  if (/\b(?:pdf|\.pdf)\b/.test(text) && /\b(?:generate|create|export|download|make|save)\b/.test(text)) kinds.push('pdf');
+  if (/\b(?:pdf|\.pdf)\b/.test(text) && /\b(?:generate|create|export|download|make|save|convert|give|build|prepare|notes|guide|report|summary)\b/.test(text)) kinds.push('pdf');
   if (/\b(?:bar\s+chart|line\s+chart|data\s+chart|download\s+chart|export\s+chart)\b/.test(text)) kinds.push('chart');
   return kinds;
+}
+
+/**
+ * Cross-platform direct file download helper (PC browsers + Android Chrome + iOS Safari fallback).
+ */
+export async function downloadArtifactBlob(artifact: Pick<GeneratedExportArtifact, 'blob' | 'objectUrl' | 'filename' | 'mimeType'>): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return false;
+  try {
+    const href = artifact.objectUrl || URL.createObjectURL(artifact.blob);
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = artifact.filename || 'zulora-export.pdf';
+    a.rel = 'noopener noreferrer';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    window.setTimeout(() => {
+      try { a.remove(); } catch { /* ignore */ }
+    }, 500);
+    return true;
+  } catch {
+    try {
+      if (typeof navigator !== 'undefined' && typeof (navigator as any).share === 'function' && artifact.blob) {
+        const file = new File([artifact.blob], artifact.filename, { type: artifact.mimeType || 'application/pdf' });
+        await (navigator as any).share({ files: [file], title: artifact.filename });
+        return true;
+      }
+    } catch { /* ignored */ }
+    if (artifact.objectUrl) {
+      window.open(artifact.objectUrl, '_blank', 'noopener,noreferrer');
+      return true;
+    }
+    return false;
+  }
+}
+
+export function saveGeneratedArtifactRecord(
+  artifact: GeneratedExportArtifact,
+  title: string,
+  uid?: string
+) {
+  if (typeof window === 'undefined') return;
+  try {
+    const key = `zulora_artifacts_gallery_${uid || 'guest'}`;
+    const existing = JSON.parse(localStorage.getItem(key) || '[]');
+    const item = {
+      id: `art_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      kind: artifact.kind,
+      title: String(title || artifact.filename).slice(0, 80),
+      filename: artifact.filename,
+      mimeType: artifact.mimeType,
+      byteSize: artifact.byteSize,
+      objectUrl: artifact.objectUrl,
+      previewSvg: artifact.previewSvg || '',
+      createdAt: Date.now()
+    };
+    const next = [item, ...(Array.isArray(existing) ? existing : []).filter((x: any) => x?.filename !== artifact.filename)].slice(0, 40);
+    localStorage.setItem(key, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent('zulora-artifacts-updated'));
+  } catch { /* ignore storage quota */ }
 }
 
 export function extractMarkdownTables(markdown: string): Array<{ headers: string[]; rows: string[][] }> {

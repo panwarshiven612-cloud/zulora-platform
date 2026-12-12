@@ -16,12 +16,16 @@ Build ONE complete, instantly playable, self-contained HTML5 document inside a s
 - Use full-bleed responsive HTML5 <canvas> scaled cleanly to window.devicePixelRatio with ResizeObserver / window resize teardown safety.
 - Include layered parallax/depth backdrop, antialiased crisp sprites/vector shapes, particle emitters, hitstop/screen shake, trailing motion ribbons, floating damage/score popups, and clear telegraphing before enemy attacks.
 
-3. CORE GAMEPLAY LOOP, CONTROLS, AUDIO & HUD (REQUIRED FOR BOTH 2D & 3D):
+3. MOBILE-FIRST DEFAULT LAYOUT & DUAL INPUT (REQUIRED FOR BOTH 2D & 3D):
+- Mobile-First By Default: Unless the user explicitly asks for a "PC-only" or "desktop keyboard" game, design every game MOBILE-FIRST cleanly:
+  * Full-bleed lock viewport: html, body { margin:0; padding:0; width:100vw; height:100dvh; overflow:hidden; touch-action:none; user-select:none; } so mobile swiping NEVER scrolls the browser page.
+  * Support both portrait & landscape mobile viewports seamlessly via resize listeners / devicePixelRatio canvas scaling.
+  * Show ergonomic, large Touch Controls BY DEFAULT on mobile & touch-friendly containers: smooth virtual thumb joystick or oversized D-Pad (bottom-left, >= 112px zone) + large primary Action / Jump / Fire / Boost touch buttons (bottom-right, >= 56px tappable targets with onpointerdown/ontouchstart tactile feedback).
+  * Include desktop WASD / Arrow keys / Space / Mouse controls alongside touch controls as secondary convenience so both mobile and PC players can play instantly!
 - Clamped Delta Time: Always compute dt = Math.min((now - lastTime) / 1000, 0.05) so tab switches never break physics or collisions.
 - Complete State Machine: Clean Title Overlay (with controls cheat-sheet & Start button), Active Gameplay Loop, Pause Overlay ([P] or Pause button), and Game Over / Victory Screen (score, high score saved in localStorage, stats, instant Replay button).
-- Dual Input Support: Responsive desktop controls (WASD / Arrow keys / Space / Mouse aim & click) AND auto-shown mobile touch controls (virtual joystick / directional pad + action buttons on coarse/touch screens).
-- Procedural Web Audio Synth: Generate crisp Web Audio API sound effects (shoot/jump/collect/hit/level-up/explosion) initialized safely on the first user click/keydown, with a visible Mute toggle ([M]).
-- Glassmorphic HUD: Top-left score, best score, health/shields/stamina bar, wave/level & combo counter; top-right Pause, Sound, Restart buttons.`;
+- Procedural Web Audio Synth: Generate crisp Web Audio API sound effects (shoot/jump/collect/hit/level-up/explosion) initialized safely on the first user touch/click/keydown, with a visible Mute toggle ([M]).
+- Glassmorphic HUD: Compact top-left score, best score, health/shields/stamina bar, wave/level & combo counter; top-right Pause, Sound, Restart buttons that never collide with thumb controls.`;
 
 export const ANIMATION_BUILD_SYSTEM_PROMPT = `PRODUCTION 60FPS ANIMATION & INTERACTIVE SIMULATION ENGINE
 Build ONE complete, self-contained, 60fps interactive HTML5 visual simulation / motion graphics document inside a single html code block starting with <!DOCTYPE html>. Never say you cannot generate videos or animations — deliver a rich, real-time runnable visual experience.

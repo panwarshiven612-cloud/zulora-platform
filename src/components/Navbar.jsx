@@ -3,20 +3,23 @@ import {
   Sparkles, MessageSquare, Image as ImageIcon, Film,
   Sun, Moon, LogOut, ChevronDown, Menu, Zap, BarChart3,
   User, Crown, Settings, Clock, Shield,
-  Code2, Plus, Radio, Mic, FolderOpen, Loader2, CheckCircle2
+  Code2, Plus, Radio, Mic, FolderOpen, FolderKanban, Layers, Loader2, CheckCircle2
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { backgroundTaskManager } from '../services/backgroundTaskManager';
+import NotificationCenter from './NotificationCenter';
 
-const LOGO_URL = 'https://i.postimg.cc/wxXPzmkp/file-00000000a3608208b2ebb7552f63ec28.png';
+const LOGO_URL = '/assets/zulora-logo.png';
 const ADMIN_EMAILS = ['panwarshiven612@gmail.com', 'zulora.help@gmail.com'];
 
 const TAB_CONFIG = [
-  { id: 'chat',  label: 'AI Chat',       icon: MessageSquare, description: 'Multi-model chat' },
-  { id: 'image', label: 'Image Studio',  icon: ImageIcon,     description: 'AI image generation' },
-  { id: 'video', label: 'Video Studio',  icon: Film,          description: 'AI video synthesis' },
-  { id: 'studio', label: 'Code Editor',  icon: Code2,         description: 'AI website builder' },
-  { id: 'library', label: 'Library',     icon: FolderOpen,    description: 'Generated and uploaded assets' },
+  { id: 'chat',      label: 'AI Chat',       icon: MessageSquare, description: 'Multi-model chat' },
+  { id: 'projects',  label: 'Projects',      icon: FolderKanban,  description: 'Saved apps, games & workspaces' },
+  { id: 'artifacts', label: 'Artifacts',     icon: Layers,        description: 'PDFs, decks, charts & media' },
+  { id: 'image',     label: 'Image Studio',  icon: ImageIcon,     description: 'AI image generation' },
+  { id: 'video',     label: 'Video Studio',  icon: Film,          description: 'AI video synthesis' },
+  { id: 'studio',    label: 'Code Editor',   icon: Code2,         description: 'AI website builder' },
+  { id: 'library',   label: 'Library',       icon: FolderOpen,    description: 'Generated and uploaded assets' },
 ];
 
 const Navbar = ({ activeTab, setActiveTab, onOpenMobileSidebar, onOpenSettings, onNewChat, onOpenVoiceAssistant, guestMode = false, onSignIn }) => {
@@ -179,6 +182,9 @@ const Navbar = ({ activeTab, setActiveTab, onOpenMobileSidebar, onOpenSettings, 
               <Crown className="w-3 h-3" /> {tierLabel}
             </div>
           ))}
+
+          {/* Categorized Notification Center */}
+          <NotificationCenter onNavigateTab={setActiveTab} />
 
           {/* Theme Toggle */}
           <button

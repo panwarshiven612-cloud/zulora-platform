@@ -5,7 +5,7 @@ import VoiceAgentModal from '../components/VoiceAgentModal';
 import { firestoreService } from '../services/firestoreService';
 import { useAuth } from '../context/AuthContext';
 
-const LOGO_URL = 'https://i.postimg.cc/wxXPzmkp/file-00000000a3608208b2ebb7552f63ec28.png';
+const LOGO_URL = '/assets/zulora-logo.png';
 
 export const Chat = ({
   activeSession,

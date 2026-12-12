@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
-const LOGO_URL = 'https://i.postimg.cc/wxXPzmkp/file-00000000a3608208b2ebb7552f63ec28.png';
+const LOGO_URL = '/assets/zulora-logo.png';
 
 /* ─── Animated Particle/Orb Background ─── */
 const FloatingOrbs = () => (

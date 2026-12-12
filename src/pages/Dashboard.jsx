@@ -9,6 +9,8 @@ import AiBrain from '../components/AiBrain';
 import UserVault from '../components/UserVault';
 import Library from '../components/Library';
 import DeveloperApiPortal from '../components/DeveloperApiPortal';
+import ProjectsWorkspace from '../components/workspace/ProjectsWorkspace';
+import ArtifactsWorkspace from '../components/workspace/ArtifactsWorkspace';
 import UsageLimitsModal from '../components/UsageLimitsModal';
 import PricingModal from '../components/PricingModal';
 import AccountSettings from './AccountSettings';
@@ -87,7 +89,7 @@ export const Dashboard = ({
   } = useAuth();
 
   const [activeTab, setActiveTab] = useState(() =>
-    ['chat', 'image', 'video', 'brain', 'vault', 'studio', 'library', 'api-keys'].includes(initialTab) ? initialTab : 'chat'
+    ['chat', 'image', 'video', 'projects', 'artifacts', 'brain', 'vault', 'studio', 'library', 'api-keys'].includes(initialTab) ? initialTab : 'chat'
   );
   const [activeSession, setActiveSession] = useState(null);
   const [pendingLibraryAsset, setPendingLibraryAsset] = useState(null);
@@ -126,7 +128,7 @@ export const Dashboard = ({
 
 
   useEffect(() => {
-    if (['chat', 'image', 'video', 'brain', 'vault', 'studio', 'library'].includes(initialTab)) {
+    if (['chat', 'image', 'video', 'projects', 'artifacts', 'brain', 'vault', 'studio', 'library', 'api-keys'].includes(initialTab)) {
       setActiveTab(initialTab);
     }
   }, [initialTab]);
@@ -203,13 +205,13 @@ export const Dashboard = ({
     return () => unsubscribe();
   }, [currentUser?.uid, activeSession?.id]);
 
-  const handleNewChat = useCallback(async () => {
-    if (currentUser?.uid && activeSession?.id && Array.isArray(activeSession?.messages) && activeSession.messages.length > 0) {
-      try {
-        await firestoreService.saveChatSession(currentUser.uid, activeSession.id, activeSession);
-      } catch (err) {
+  const handleNewChat = useCallback(() => {
+    const prevSession = activeSession;
+    const prevUid = currentUser?.uid;
+    if (prevUid && prevSession?.id && Array.isArray(prevSession?.messages) && prevSession.messages.length > 0) {
+      firestoreService.saveChatSession(prevUid, prevSession.id, prevSession).catch(err => {
         console.warn('Auto-save previous chat failed:', err);
-      }
+      });
     }
 
     const newChatId = `chat_${Date.now()}`;
@@ -220,9 +222,9 @@ export const Dashboard = ({
       updatedAt: Date.now()
     };
 
-    if (currentUser?.uid) {
+    if (prevUid) {
       try {
-        localStorage.setItem(`zulora_active_chat_${currentUser.uid}`, newChatId);
+        localStorage.setItem(`zulora_active_chat_${prevUid}`, newChatId);
       } catch (e) { /* ignore */ }
     }
     setActiveSession(freshSession);
@@ -281,6 +283,8 @@ export const Dashboard = ({
       chat: '/dashboard',
       image: '/image',
       video: '/video',
+      projects: '/projects',
+      artifacts: '/artifacts',
       brain: '/brain',
       vault: '/vault',
       studio: '/studio',
@@ -347,6 +351,14 @@ export const Dashboard = ({
 
             {activeTab === 'image' && <ImageGenerator />}
             {activeTab === 'video' && <VideoGenerator />}
+            {activeTab === 'projects' && (
+              <ProjectsWorkspace
+                onOpenChatSession={handleSelectChat}
+                onOpenCodeStudio={() => handleSelectTab('studio')}
+                onNewChat={handleNewChat}
+              />
+            )}
+            {activeTab === 'artifacts' && <ArtifactsWorkspace />}
             {activeTab === 'brain' && <AiBrain />}
             {activeTab === 'vault' && <UserVault />}
             {activeTab === 'library' && <Library onInsertIntoChat={asset => { setPendingLibraryAsset(asset); handleSelectTab('chat'); }} />}

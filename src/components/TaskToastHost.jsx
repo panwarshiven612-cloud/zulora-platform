@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, X } from 'lucide-react';
+import { pushZuloraNotification } from './NotificationCenter';
 
 export default function TaskToastHost() {
   const [toast, setToast] = useState(null);
@@ -7,8 +8,17 @@ export default function TaskToastHost() {
   useEffect(() => {
     let timer;
     const receive = event => {
+      const detail = event?.detail || {};
+      const title = String(detail.title || 'Task update');
+      const message = String(detail.message || '');
       window.clearTimeout(timer);
-      setToast({ id: Date.now(), title: String(event.detail?.title || 'Task update'), message: String(event.detail?.message || '') });
+      setToast({ id: Date.now(), title, message });
+      pushZuloraNotification({
+        title,
+        message,
+        category: detail.category ? String(detail.category) : undefined,
+        actionTab: detail.actionTab ? String(detail.actionTab) : undefined,
+      });
       timer = window.setTimeout(() => setToast(null), 6_000);
     };
     window.addEventListener('zulora-toast', receive);

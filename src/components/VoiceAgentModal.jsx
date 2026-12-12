@@ -108,7 +108,7 @@ export const VoiceAssistantModal = ({
     if (!segment) {
       if (generationCompleteRef.current && activeRef.current) {
         setStatus('idle');
-        window.setTimeout(() => startListeningRef.current?.(), 350);
+        window.setTimeout(() => startListeningRef.current?.(), 120);
       }
       return;
     }
@@ -149,7 +149,7 @@ export const VoiceAssistantModal = ({
     }
     const utterance = new SpeechSynthesisUtterance(cleanForSpeech(text));
     utterance.lang = language;
-    utterance.rate = 1.02;
+    utterance.rate = 1.08;
     utterance.onend = () => {
       utteranceRef.current = null;
       voicePlayingRef.current = false;
@@ -218,11 +218,11 @@ export const VoiceAssistantModal = ({
         clearTimeout(silenceTimerRef.current);
         silenceTimerRef.current = null;
         if (combined.length > 1) {
-          // Generous turn-taking grace period: avoid cutting users off mid-thought in Hindi/Hinglish/English
+          // Crisp low-latency turn-taking pause detection
           const trimmed = combined.trim();
           const hasTerminalPunctuation = /[.?!।…]$/.test(trimmed);
           const hasInterimSpeech = Boolean(interim.trim());
-          const delayMs = hasTerminalPunctuation && !hasInterimSpeech ? 900 : 1650;
+          const delayMs = hasTerminalPunctuation && !hasInterimSpeech ? 420 : 850;
           silenceTimerRef.current = window.setTimeout(() => {
             silenceTimerRef.current = null;
             const readyText = latestUtteranceRef.current.trim();
@@ -381,6 +381,8 @@ export const VoiceAssistantModal = ({
       const generateVoiceReply = ({ stream = true } = {}) => apiRouter.generateChat(voicePrompt, context, {
         model: 'gemini-3.5-flash-lite',
         simpleQuery: false,
+        effortLevel: 'low',
+        maxTokens: 512,
         currentUser,
         personalMemory: mem.personalMemory,
         aiBrain: mem.aiBrain,
@@ -572,7 +574,7 @@ export const VoiceAssistantModal = ({
             <div className="absolute inset-8 rounded-full border border-violet-200/20" />
             <button type="button" onClick={handleMic} aria-label={status === 'listening' ? 'Finish speaking' : status === 'speaking' ? 'Interrupt response' : 'Start talking'} className={`relative z-10 flex h-28 w-28 flex-col items-center justify-center rounded-full border border-white/20 shadow-[0_0_65px_rgba(56,189,248,.25)] transition-all duration-500 sm:h-36 sm:w-36 ${status === 'listening' ? 'scale-105 bg-gradient-to-br from-cyan-300 via-sky-500 to-blue-700 ring-4 ring-sky-200/20' : status === 'speaking' ? 'scale-105 bg-gradient-to-br from-indigo-400 via-violet-600 to-sky-500 ring-4 ring-violet-200/20' : 'bg-[#111827]/95 hover:scale-105 hover:border-sky-200/60'}`}>
               {status === 'thinking' ? <Zap className="h-8 w-8 animate-pulse text-cyan-200 sm:h-9 sm:w-9" /> : status === 'speaking' ? <Volume2 className="h-8 w-8 animate-pulse sm:h-9 sm:w-9" /> : status === 'listening' ? <Mic className="h-8 w-8 sm:h-9 sm:w-9" /> : <MicOff className="h-8 w-8 text-slate-300 sm:h-9 sm:w-9" />}
-              <span className="mt-2 text-[9px] font-bold uppercase tracking-widest sm:text-[10px]">{status === 'listening' ? 'Listening' : status === 'speaking' ? 'Speaking' : status === 'thinking' ? 'Thinking' : 'Tap to speak'}</span>
+              <span className="mt-2 text-[9px] font-bold uppercase tracking-widest sm:text-[10px]">{status === 'listening' ? 'Listening' : status === 'speaking' ? 'Tap to interrupt' : status === 'thinking' ? 'Thinking' : 'Tap to speak'}</span>
             </button>
           </div>
 

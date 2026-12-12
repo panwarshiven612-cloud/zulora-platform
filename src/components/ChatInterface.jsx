@@ -52,6 +52,7 @@ import {
   ChevronDown,
   Play,
   Bell,
+  FileText,
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { doc, setDoc } from 'firebase/firestore';
@@ -86,11 +87,11 @@ import { SWARM_AGENT_ROSTER } from '../lib/ai/swarm/types';
 import { checkSwarmDailyQuota, recordSwarmDailyUsage, buildSwarmQuotaMessage } from '../lib/ai/swarm/quota';
 import BuilderWorkspace from './builder/BuilderWorkspace';
 import FileDownloadCard from './chat/FileDownloadCard';
-import { detectRequestedExportFormats, generateExportArtifact } from '../lib/files/generator';
+import { detectRequestedExportFormats, downloadArtifactBlob, generateExportArtifact, saveGeneratedArtifactRecord } from '../lib/files/generator';
 import { parseReminderRequest, createReminder, syncAndArmReminders } from '../services/reminderService';
 import { analyzeUploadedVideo, buildVideoContextSummary, MAX_INLINE_VIDEO_BYTES } from '../lib/video/processor';
 import { formatZuloraModelDisplay } from '../lib/ai/models';
-import { WeatherSummaryCard, ProductShowcaseGrid, StructuredCalloutCard } from './chat/RichAnswerBlocks';
+import { WeatherSummaryCard, ProductShowcaseGrid, StructuredCalloutCard, BentoGridCards } from './chat/RichAnswerBlocks';
 import VideoHighlightClipper from './video/VideoHighlightClipper';
 import RemindersDrawer from './chat/RemindersDrawer';
 import ConnectorsModal from './ConnectorsModal';
@@ -100,7 +101,7 @@ import { buildCustomConnectorsPrompt } from '../services/customConnectors';
 /* ============================================================
    CONSTANTS
    ============================================================ */
-const LOGO_URL = 'https://i.postimg.cc/wxXPzmkp/file-00000000a3608208b2ebb7552f63ec28.png';
+const LOGO_URL = '/assets/zulora-logo.png';
 const CHAT_MODEL_PREFERENCE_KEY = 'zulora_chat_model_preference';
 const readStoredModelPreference = key => {
   try { return localStorage.getItem(key) || ''; }
@@ -244,6 +245,29 @@ const CodeBlock = memo(({ language, value }) => {
     }).catch(error => console.warn('Could not copy code:', error));
   }, [value]);
 
+  const isAsciiBoxArt = (!lang || ['text', 'plaintext', 'ascii'].includes(lang.toLowerCase())) &&
+    (/(?:\+-{3,}\+|┌─{3,}┐|└─{3,}┘|│[^\n]{4,}│)/.test(value));
+
+  if (isAsciiBoxArt) {
+    return (
+      <div className="my-3 overflow-x-auto rounded-2xl border border-sky-200/70 bg-gradient-to-br from-slate-50 to-sky-50/50 p-3.5 shadow-xs dark:border-slate-800 dark:from-slate-900 dark:to-slate-950">
+        <div className="mb-1.5 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+          <span>Architecture Layout</span>
+          <button
+            onClick={handleCopy}
+            className="flex items-center gap-1 text-slate-500 hover:text-sky-600 transition-colors"
+          >
+            {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+            <span>{copied ? 'Copied' : 'Copy'}</span>
+          </button>
+        </div>
+        <pre className="m-0 overflow-x-auto font-mono text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+          {value}
+        </pre>
+      </div>
+    );
+  }
+
   return (
     <div className="code-block-wrapper my-3">
       <div className="code-block-header">
@@ -379,6 +403,12 @@ const MarkdownContent = memo(({ content, promptContext = '', inlineImages = [], 
                   if (parsed && parsed.content) return <StructuredCalloutCard data={parsed} />;
                 } catch { /* fall through */ }
               }
+              if (lang === 'zulora-bento') {
+                try {
+                  const parsed = JSON.parse(rawCode);
+                  if (parsed && Array.isArray(parsed.items)) return <BentoGridCards data={parsed} />;
+                } catch { /* fall through */ }
+              }
               if (['html', 'css', 'js', 'javascript', 'svg'].includes(lang)) {
                 const blockKind = classifyVisualBlock(rawCode, lang, promptContext);
                 if (blockKind === 'diagram') {
@@ -417,8 +447,8 @@ const MarkdownContent = memo(({ content, promptContext = '', inlineImages = [], 
           },
           table({ children }) {
             return (
-              <div className="table-responsive-wrapper my-3 w-full max-w-full min-w-0 overflow-x-auto scroll-smooth rounded-xl border border-slate-200/60 dark:border-slate-800">
-                <table className="min-w-max w-full border-collapse text-sm">
+              <div className="table-responsive-wrapper my-3 w-full max-w-full min-w-0 overflow-x-auto scroll-smooth rounded-xl border border-slate-200/70 bg-white/75 dark:border-slate-800 dark:bg-slate-900/60">
+                <table className="w-full border-collapse text-xs sm:text-sm">
                   {children}
                 </table>
               </div>
@@ -426,14 +456,14 @@ const MarkdownContent = memo(({ content, promptContext = '', inlineImages = [], 
           },
           th({ children }) {
             return (
-              <th className="px-3 py-2 bg-sky-50/60 dark:bg-sky-950/30 border border-sky-100 dark:border-sky-900/40 text-left font-semibold text-slate-800 dark:text-slate-200">
+              <th className="min-w-[85px] max-w-[260px] whitespace-normal break-words px-3 py-2 bg-sky-50/70 dark:bg-sky-950/35 border border-sky-100 dark:border-sky-900/40 text-left font-semibold text-slate-800 dark:text-slate-200">
                 {children}
               </th>
             );
           },
           td({ children }) {
             return (
-              <td className="px-3 py-2 border border-slate-200/60 dark:border-slate-700/40 text-slate-700 dark:text-slate-300">
+              <td className="min-w-[85px] max-w-[260px] whitespace-normal break-words px-3 py-2 border border-slate-200/60 dark:border-slate-700/40 text-slate-700 dark:text-slate-300 align-top">
                 {children}
               </td>
             );
@@ -515,7 +545,7 @@ const TypingIndicator = () => (
 /* ============================================================
    MESSAGE BUBBLE
    ============================================================ */
-const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onOpenSwarmSandbox, onReconnect, onSwitchModel, onOpenPricing, onSendOptionAnswer, onResumeChatCheckpoint, getVideoSourceFile }) => {
+const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onOpenSwarmSandbox, onReconnect, onSwitchModel, onOpenPricing, onSendOptionAnswer, onResumeChatCheckpoint, getVideoSourceFile, onExportPdf }) => {
   const isUser = message.role === 'user';
   const timestamp = message.timestamp
     ? new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -838,6 +868,13 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
               ) : (
                 <Volume2 className="w-3.5 h-3.5" />
               )}
+            </button>
+            <button
+              onClick={() => onExportPdf?.(message, promptContext)}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-all"
+              title="Download as PDF"
+            >
+              <FileText className="w-3.5 h-3.5" />
             </button>
             <button className="p-1.5 rounded-lg text-slate-400 hover:text-green-500 hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-all" title="Good response">
               <ThumbsUp className="w-3.5 h-3.5" />
@@ -2201,6 +2238,12 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
               .catch(error => console.warn('Generated image could not be added to the Library:', error.message));
             assetNotice = '\n\nAdded to your Zulora Library & Image Studio.';
           }
+          try {
+            const gKey = `zulora_image_gallery_${currentUser?.uid || 'guest'}`;
+            const prevG = JSON.parse(localStorage.getItem(gKey) || '[]');
+            const newItem = { id: `img_${Date.now()}`, url: imgUrl, prompt: basePrompt, style: 'Flux Studio', aspectRatio: '1:1', createdAt: Date.now() };
+            localStorage.setItem(gKey, JSON.stringify([newItem, ...(Array.isArray(prevG) ? prevG : [])].slice(0, 30)));
+          } catch { /* ignore */ }
           const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
           setQueryTime(elapsed);
           pushThinkingStep(hasImageAttach ? 'Edited image ready' : 'Image ready', 'done');
@@ -2366,6 +2409,16 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
                 next.set(assistantId, validFiles);
                 return next;
               });
+              validFiles.forEach(file => {
+                saveGeneratedArtifactRecord(file, sessionTitle || basePrompt.slice(0, 50), currentUser?.uid);
+              });
+              const pdfFile = validFiles.find(f => f.kind === 'pdf');
+              if (pdfFile && /\b(?:download|save|export|make|create|generate)\b/i.test(basePrompt)) {
+                downloadArtifactBlob(pdfFile);
+                window.dispatchEvent(new CustomEvent('zulora-toast', {
+                  detail: { title: 'PDF Ready & Downloading', message: `${pdfFile.filename} generated successfully.`, category: 'pdf' }
+                }));
+              }
             }
           });
       }
@@ -2667,6 +2720,23 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
                       onOpenPricing={() => setIsPricingModalOpen(true)}
                       onSendOptionAnswer={text => sendMessage(text)}
                       getVideoSourceFile={cacheId => uploadedVideoFilesRef.current.get(cacheId) || null}
+                      onExportPdf={async (msgObj, titlePrompt) => {
+                        try {
+                          const art = await generateExportArtifact('pdf', titlePrompt?.slice(0, 50) || 'Zulora Notes', msgObj.content || '');
+                          saveGeneratedArtifactRecord(art, titlePrompt?.slice(0, 50) || 'Zulora Notes', currentUser?.uid);
+                          setExportArtifactsMap(prev => {
+                            const next = new Map(prev);
+                            next.set(msgObj.id, [...(next.get(msgObj.id) || []).filter(a => a.kind !== 'pdf'), art]);
+                            return next;
+                          });
+                          await downloadArtifactBlob(art);
+                          window.dispatchEvent(new CustomEvent('zulora-toast', {
+                            detail: { title: 'PDF Downloaded', message: `${art.filename} saved to your device.`, category: 'pdf' }
+                          }));
+                        } catch (e) {
+                          console.warn('PDF export failed:', e);
+                        }
+                      }}
                       onResumeChatCheckpoint={cp => {
                         if (!cp?.partialText || loading) return;
                         sendMessage(

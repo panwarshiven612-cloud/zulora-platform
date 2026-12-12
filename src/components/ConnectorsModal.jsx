@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays, Check, ChevronRight, Cloud, ExternalLink, FileSpreadsheet, HardDrive,
-  FileText, LoaderCircle, Mail, Plug, Plus, RefreshCw, ShieldCheck, Trash2, Unplug, Upload, X, Globe, Compass
+  FileText, LoaderCircle, Mail, Plug, Plus, RefreshCw, Send, ShieldCheck, Trash2, Unplug, Upload, X, Globe, Compass
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { driveAuth } from '../config/firebaseDrive';
@@ -14,6 +14,7 @@ import TelegramConnectCard from './TelegramConnectCard';
 import {
   CUSTOM_CONNECTOR_TEMPLATES,
   deleteCustomConnector,
+  dispatchCustomConnectorPayload,
   listCustomConnectors,
   saveCustomConnector,
   testCustomConnectorEndpoint,
@@ -68,6 +69,8 @@ export default function ConnectorsModal({ currentUser, reconnectProvider = '', o
     headerValue: ''
   });
   const [testResult, setTestResult] = useState('');
+  const [dispatchForm, setDispatchForm] = useState({ connectorId: '', caption: '', mediaUrl: '' });
+  const [dispatchStatus, setDispatchStatus] = useState('');
   const driveFileInputRef = useRef(null);
 
   const refresh = useCallback(async () => {
@@ -469,6 +472,72 @@ export default function ConnectorsModal({ currentUser, reconnectProvider = '', o
                   ))
                 )}
               </div>
+
+              {customConnectors.some(c => c.enabled) && (
+                <div className={`${cardClass} space-y-3`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-sky-700 dark:text-sky-300">
+                      Quick Auto-Post / Dispatch to Connected Social &amp; Webhook Tools
+                    </h4>
+                    <span className="text-[10px] text-slate-500">Instagram · X · Facebook · LinkedIn · Webhook</span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <select
+                      value={dispatchForm.connectorId}
+                      onChange={e => setDispatchForm(f => ({ ...f, connectorId: e.target.value }))}
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                    >
+                      <option value="">Select active connector…</option>
+                      {customConnectors.filter(c => c.enabled).map(conn => (
+                        <option key={conn.id} value={conn.id}>{conn.name} ({conn.category})</option>
+                      ))}
+                    </select>
+                    <input
+                      value={dispatchForm.mediaUrl}
+                      onChange={e => setDispatchForm(f => ({ ...f, mediaUrl: e.target.value }))}
+                      placeholder="Optional image/video/Drive URL"
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                    />
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={dispatchForm.caption}
+                    onChange={e => setDispatchForm(f => ({ ...f, caption: e.target.value }))}
+                    placeholder="Write caption or payload text to publish via this connector..."
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-slate-500">{dispatchStatus || 'Active connectors are also exposed automatically to Zulora AI chat workflows.'}</span>
+                    <button
+                      type="button"
+                      disabled={busy === 'dispatch' || !dispatchForm.connectorId || !dispatchForm.caption.trim()}
+                      onClick={async () => {
+                        const target = customConnectors.find(c => c.id === dispatchForm.connectorId);
+                        if (!target) return;
+                        setBusy('dispatch');
+                        setDispatchStatus('');
+                        const res = await dispatchCustomConnectorPayload(target, {
+                          caption: dispatchForm.caption.trim(),
+                          mediaUrl: dispatchForm.mediaUrl.trim(),
+                        });
+                        setDispatchStatus(res.message);
+                        window.dispatchEvent(new CustomEvent('zulora-toast', {
+                          detail: {
+                            title: res.ok ? `Published via ${target.name}` : `Connector alert: ${target.name}`,
+                            message: res.message,
+                            category: 'connector',
+                          }
+                        }));
+                        setBusy('');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:brightness-110 disabled:opacity-50"
+                    >
+                      {busy === 'dispatch' ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                      Dispatch Post
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -506,10 +575,15 @@ export default function ConnectorsModal({ currentUser, reconnectProvider = '', o
 
             <article className={`${cardClass} flex min-h-[190px] flex-col`}>
               <div className="flex items-start justify-between gap-3"><div className="grid h-11 w-11 place-items-center rounded-2xl border border-sky-100 bg-gradient-to-br from-white to-sky-50 text-sky-600 shadow-sm dark:border-sky-900/70 dark:from-slate-800 dark:to-sky-950/50 dark:text-sky-300"><Cloud className="h-5 w-5" /></div>{renderStatus(Boolean(driveUser))}</div>
-              <h3 className="mt-3 text-sm font-bold text-slate-900 dark:text-white">Zulora Drive</h3>
-              <p className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">Owner-scoped Firebase storage for files and AI reports. Anyone with a file download link may be able to open it.</p>
-              {driveUser && <><div className="mt-2 truncate text-[10px] text-slate-500 dark:text-slate-400">{driveUser.email || 'Drive account connected'}</div><div className="mt-1 text-[10px] text-slate-600 dark:text-slate-300">Used: {formatBytes(driveUsage.usedBytes)} across {driveUsage.filesCount} indexed files · Firebase quota is not reported here</div></>}
-              <div className="mt-auto flex items-center justify-between pt-3"><span className="text-[10px] text-slate-400">{driveUser ? 'Storage ready' : 'Separate Drive account sign-in'}</span><button type="button" disabled={Boolean(busy)} onClick={async () => { setBusy('drive'); setNotice(''); try { if (driveUser) await zuloraDriveService.disconnect(); else await connectDrive(); await refresh(); } catch (error) { setNotice(error.message); } finally { setBusy(''); } }} className={`inline-flex min-h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-bold disabled:opacity-60 ${driveUser ? 'border border-slate-200 bg-white/75 text-slate-600 dark:border-slate-700 dark:bg-slate-950/40 dark:text-slate-300' : 'bg-gradient-to-r from-sky-600 to-blue-600 text-white shadow-md'}`}>{busy === 'drive' ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : driveUser ? <Unplug className="h-3.5 w-3.5" /> : <Plug className="h-3.5 w-3.5" />}{driveUser ? 'Disconnect' : 'Connect'}</button></div>
+              <div className="mt-3 flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">Zulora Drive</h3>
+                <a href="https://drive.zulora.in" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[10px] font-bold text-sky-600 hover:underline dark:text-sky-300">
+                  drive.zulora.in <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">Unified cloud storage at drive.zulora.in for files, PDFs, images, videos, and AI artifacts with bidirectional chat &amp; artifact sync.</p>
+              {driveUser && <><div className="mt-2 truncate text-[10px] text-slate-500 dark:text-slate-400">{driveUser.email || 'Drive account connected'}</div><div className="mt-1 text-[10px] text-slate-600 dark:text-slate-300">Used: {formatBytes(driveUsage.usedBytes)} across {driveUsage.filesCount} indexed files · Synced with drive.zulora.in</div></>}
+              <div className="mt-auto flex items-center justify-between pt-3"><span className="text-[10px] text-slate-400">{driveUser ? 'Bidirectional sync ready' : 'Separate Drive account sign-in'}</span><button type="button" disabled={Boolean(busy)} onClick={async () => { setBusy('drive'); setNotice(''); try { if (driveUser) await zuloraDriveService.disconnect(); else await connectDrive(); await refresh(); } catch (error) { setNotice(error.message); } finally { setBusy(''); } }} className={`inline-flex min-h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-bold disabled:opacity-60 ${driveUser ? 'border border-slate-200 bg-white/75 text-slate-600 dark:border-slate-700 dark:bg-slate-950/40 dark:text-slate-300' : 'bg-gradient-to-r from-sky-600 to-blue-600 text-white shadow-md'}`}>{busy === 'drive' ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : driveUser ? <Unplug className="h-3.5 w-3.5" /> : <Plug className="h-3.5 w-3.5" />}{driveUser ? 'Disconnect' : 'Connect'}</button></div>
             </article>
           </div>
 

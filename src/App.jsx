@@ -32,13 +32,15 @@ const WORKSPACE_TABS = {
   '/chat': 'chat',
   '/image': 'image',
   '/video': 'video',
+  '/projects': 'projects',
+  '/artifacts': 'artifacts',
   '/brain': 'brain',
   '/vault': 'vault',
   '/library': 'library',
   '/api-keys': 'api-keys'
 };
 // Routes that require authentication — guests get GuestGateModal
-const AUTH_REQUIRED_PATHS = ['/image', '/video', '/brain', '/vault', '/studio', '/library', '/api-keys', '/settings'];
+const AUTH_REQUIRED_PATHS = ['/image', '/video', '/projects', '/artifacts', '/brain', '/vault', '/studio', '/library', '/api-keys', '/settings'];
 
 const AppLoading = ({ label = 'Opening your workspace...' }) => (
   <main role="status" aria-live="polite" className="min-h-screen grid place-items-center bg-slate-50 text-slate-700 dark:bg-[#070b14] dark:text-slate-200">

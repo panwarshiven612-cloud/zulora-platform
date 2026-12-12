@@ -386,3 +386,70 @@ export function StructuredCalloutCard({ data }: { data: CalloutPayload }) {
     </div>
   );
 }
+
+export interface BentoCardItem {
+  title: string;
+  metric?: string;
+  badge?: string;
+  description: string;
+  url?: string;
+  imageUrl?: string;
+}
+
+export interface BentoPayload {
+  title?: string;
+  items: BentoCardItem[];
+}
+
+export function BentoGridCards({ data }: { data: BentoPayload }) {
+  const items = Array.isArray(data.items) ? data.items.slice(0, 6) : [];
+  if (!items.length) return null;
+
+  return (
+    <div className="my-3.5 space-y-2.5">
+      {data.title && (
+        <div className="text-xs font-bold uppercase tracking-wide text-sky-600 dark:text-sky-400">
+          {data.title}
+        </div>
+      )}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {items.map((item, idx) => (
+          <div
+            key={`${item.title}-${idx}`}
+            className="flex flex-col justify-between rounded-2xl border border-sky-200/70 bg-gradient-to-br from-white/95 via-sky-50/40 to-white/90 p-3.5 shadow-xs backdrop-blur-lg dark:border-sky-900/50 dark:from-slate-900/90 dark:via-sky-950/25 dark:to-slate-900/80"
+          >
+            <div>
+              <div className="flex items-start justify-between gap-2">
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white">{item.title}</h4>
+                {item.badge && (
+                  <span className="shrink-0 rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold uppercase text-sky-700 dark:bg-sky-900/50 dark:text-sky-300">
+                    {item.badge}
+                  </span>
+                )}
+              </div>
+              {item.metric && (
+                <div className="mt-1 text-xl font-black tracking-tight text-sky-600 dark:text-sky-400">
+                  {item.metric}
+                </div>
+              )}
+              <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                {item.description}
+              </p>
+            </div>
+            {item.url && /^https?:\/\//i.test(item.url) && (
+              <a
+                href={item.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-2.5 inline-flex items-center gap-1 text-[11px] font-bold text-sky-600 hover:underline dark:text-sky-400"
+              >
+                Open Link
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
