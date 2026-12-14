@@ -83,10 +83,14 @@ export const RewardModal: React.FC<RewardModalProps> = ({ isOpen, onClose }) => 
       }
     }
 
-    // Prefetch an active promotional ad for the player globally across all ad collections
-    getActiveCustomAds('rewarded_modal').then(ads => {
-      if (ads && ads.length > 0) {
-        setPromoAd(ads[Math.floor(Math.random() * ads.length)]);
+    // Prefetch real active campaign ads from My Ad Campaigns (rewarded_modal first, then all active campaigns)
+    Promise.all([
+      getActiveCustomAds('rewarded_modal').catch(() => []),
+      getActiveCustomAds().catch(() => [])
+    ]).then(([rewardedAds, allAds]) => {
+      const pool = rewardedAds?.length ? rewardedAds : allAds;
+      if (pool && pool.length > 0) {
+        setPromoAd(pool[Math.floor(Math.random() * pool.length)]);
       } else {
         setPromoAd(DEFAULT_PROMO_AD);
       }
@@ -366,9 +370,12 @@ export const RewardModal: React.FC<RewardModalProps> = ({ isOpen, onClose }) => 
             const displayPromo = promoAd || DEFAULT_PROMO_AD;
             return (
             <div className="p-5 rounded-2xl border-2 border-emerald-400 bg-gradient-to-b from-slate-900 to-[#070b14] text-white shadow-xl text-center space-y-4 animate-scale-in">
-              <div className="flex items-center justify-center gap-2 text-xs font-bold text-emerald-400 tracking-wider uppercase">
-                <Clock className="w-4 h-4 animate-spin text-emerald-400" />
-                <span>Sponsored Video Playing</span>
+              <div className="flex items-center justify-between gap-2 text-xs font-bold text-emerald-400 tracking-wider uppercase">
+                <span className="flex items-center gap-1.5">
+                  <Clock className="w-4 h-4 animate-spin text-emerald-400" />
+                  <span>{displayPromo?.sponsorName ? `${displayPromo.sponsorName} · Featured Campaign` : 'Featured Campaign Ad'}</span>
+                </span>
+                <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] text-white">{adSecondsLeft}s left</span>
               </div>
 
               {/* Real Interactive / Video Campaign Player Container */}

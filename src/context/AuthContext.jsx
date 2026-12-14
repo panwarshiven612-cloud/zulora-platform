@@ -176,11 +176,14 @@ export const AuthProvider = ({ children }) => {
       });
       if (serverTracked) {
         firestoreService.clearLocalUsage(currentUser.uid);
-        return await refreshProfile(currentUser.uid, currentUser);
+        const refreshed = await refreshProfile(currentUser.uid, currentUser);
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('zulora-usage-updated'));
+        return refreshed;
       }
       const localProfile = firestoreService.recordLocalUsage(currentUser.uid, type, estimatedTokens);
       const hydrated = await hydratePersistentUsage(currentUser.uid, localProfile);
       if (hydrated) setUserProfile(hydrated);
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('zulora-usage-updated'));
       return hydrated;
     } catch (error) {
       console.warn('Could not update the usage display:', error.message);

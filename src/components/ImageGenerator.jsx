@@ -23,6 +23,7 @@ import { imageFileToDataUrl } from '../services/imageUtils';
 import { firestoreService, getTokenUsagePercent } from '../services/firestoreService';
 import { downloadMedia } from '../services/downloadService';
 import { driveAuth } from '../config/firebaseDrive';
+import { CLOUDINARY_TTL_MS } from '../services/cloudinaryService';
 import { uploadGeneratedAssetToDrive } from '../services/zuloraDriveService';
 
 const STYLES = [
@@ -147,7 +148,8 @@ export const ImageGenerator = () => {
         style: selectedStyle,
         aspectRatio,
         provider: result.provider,
-        model: result.model
+        model: result.model,
+        expiresAt: Date.now() + CLOUDINARY_TTL_MS
       };
 
       const saved = await firestoreService.saveAsset(currentUser.uid, assetData);

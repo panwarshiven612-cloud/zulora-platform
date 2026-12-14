@@ -89,55 +89,75 @@ export const zuloraDriveService = {
     const id = `file_${Date.now()}_${crypto.randomUUID?.() || Math.random().toString(36).slice(2, 10)}`;
     const name = safeFileName(originalName || 'generated-report.txt');
     const folder = normalizeFolderPath(folderPath);
-    const now = new Date();
     const storagePath = `users/${uid}/drive/${id}-${name}`;
     const storageRef = ref(driveStorage, storagePath);
     const searchableText = await indexTextFromFile(file);
-    await new Promise((resolve, reject) => {
-      const task = uploadBytesResumable(storageRef, file, {
-        contentType: file.type || 'application/octet-stream',
-        customMetadata: { ownerUid: uid, fileId: id }
-      });
-      const timer = setTimeout(() => {
-        task.cancel();
-        reject(new Error('Upload timed out. Check your connection and try again.'));
-      }, 180_000);
-      const onAbort = () => {
-        task.cancel();
-        reject(new DOMException('The upload was cancelled.', 'AbortError'));
-      };
-      if (signal?.aborted) onAbort();
-      else signal?.addEventListener('abort', onAbort, { once: true });
-      const clearUploadHandlers = () => {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', onAbort);
-      };
-      task.on('state_changed', snapshot => {
-        const ratio = snapshot.totalBytes ? snapshot.bytesTransferred / snapshot.totalBytes : 0;
-        onProgress?.({ percent: Math.min(100, Math.round(ratio * 100)), bytesTransferred: snapshot.bytesTransferred, totalBytes: snapshot.totalBytes });
-      }, error => {
-        clearUploadHandlers();
-        reject(error);
-      }, () => {
-        clearUploadHandlers();
-        resolve();
-      });
-    });
+    let downloadURL = '';
+    let cloudinaryMeta = null;
+    let firebaseUploaded = false;
 
     try {
-      const downloadURL = await getDownloadURL(storageRef);
+      await new Promise((resolve, reject) => {
+        const task = uploadBytesResumable(storageRef, file, {
+          contentType: file.type || 'application/octet-stream',
+          customMetadata: { ownerUid: uid, fileId: id }
+        });
+        const timer = setTimeout(() => {
+          task.cancel();
+          reject(new Error('Upload timed out. Check your connection and try again.'));
+        }, 120_000);
+        const onAbort = () => {
+          task.cancel();
+          reject(new DOMException('The upload was cancelled.', 'AbortError'));
+        };
+        if (signal?.aborted) onAbort();
+        else signal?.addEventListener('abort', onAbort, { once: true });
+        const clearUploadHandlers = () => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+        };
+        task.on('state_changed', snapshot => {
+          const ratio = snapshot.totalBytes ? snapshot.bytesTransferred / snapshot.totalBytes : 0;
+          onProgress?.({ percent: Math.min(92, Math.round(ratio * 92)), bytesTransferred: snapshot.bytesTransferred, totalBytes: snapshot.totalBytes });
+        }, error => {
+          clearUploadHandlers();
+          reject(error);
+        }, () => {
+          clearUploadHandlers();
+          resolve();
+        });
+      });
+      downloadURL = await getDownloadURL(storageRef);
+      firebaseUploaded = true;
+    } catch (storageError) {
+      if (signal?.aborted || storageError?.name === 'AbortError') throw storageError;
+      console.warn('[Zulora Drive] Firebase Storage unavailable, falling back to Cloudinary Drive vault:', storageError?.code || storageError?.message);
+      cloudinaryMeta = await uploadToCloudinary(
+        file,
+        `users/${uid}/drive`,
+        p => onProgress?.({ percent: Math.min(95, Math.max(15, Number(p?.percent) || 50)), bytesTransferred: file.size, totalBytes: file.size }),
+        90_000
+      );
+      downloadURL = cloudinaryMeta?.url || '';
+      if (!downloadURL) throw new Error(storageError?.message || 'Could not upload file to Zulora Drive.');
+    }
+
+    try {
       const createdAt = serverTimestamp();
       const metadata = {
         id,
         uid,
         name,
         folderPath: folder,
-        storagePath,
+        storagePath: firebaseUploaded ? storagePath : '',
         downloadURL,
         fileId: id,
         fileName: name,
         fileUrl: downloadURL,
-        cloudinaryUrl: '',
+        cloudinaryUrl: cloudinaryMeta?.url || '',
+        cloudinaryPublicId: cloudinaryMeta?.publicId || '',
+        cloudinaryResourceType: cloudinaryMeta?.resourceType || '',
+        expiresAt: cloudinaryMeta?.expiresAt || (Date.now() + 30 * 24 * 60 * 60 * 1000),
         fileType: file.type || 'application/octet-stream',
         mimeType: file.type || 'application/octet-stream',
         fileSize: Number(file.size) || 0,
@@ -156,45 +176,51 @@ export const zuloraDriveService = {
         if (isPermissionDenied(error)) {
           console.info('The updated Drive index rule is not deployed yet; the file remains available in the legacy Drive indexes.');
         } else {
-          throw error;
+          console.warn('[Drive Index] Primary index warning:', error.message);
         }
       }
-      const legacyBatch = writeBatch(driveDb);
-      for (const collectionName of FILES_COLLECTIONS.filter(name => name !== 'user_drive_files')) {
-        legacyBatch.set(doc(driveDb, 'users', uid, collectionName, id), metadata);
+      try {
+        const legacyBatch = writeBatch(driveDb);
+        for (const collectionName of FILES_COLLECTIONS.filter(colName => colName !== 'user_drive_files')) {
+          legacyBatch.set(doc(driveDb, 'users', uid, collectionName, id), metadata);
+        }
+        await legacyBatch.commit();
+      } catch (batchErr) {
+        console.warn('[Drive Legacy Index] Saved via primary/Cloudinary fallback:', batchErr?.message);
       }
-      await legacyBatch.commit();
       onProgress?.({ percent: 100, bytesTransferred: file.size, totalBytes: file.size, stage: 'saved' });
 
-      // Non-blocking Cloudinary mirror: runs in background so upload modal never hangs
-      uploadToCloudinary(file, `users/${uid}/drive`, () => {}, 30_000)
-        .then(async cRes => {
-          if (!cRes?.url) throw new Error('Cloudinary returned no file URL.');
-          const cloudinaryMetadata = {
-            cloudinaryUrl: cRes.url,
-            cloudinaryPublicId: cRes.publicId || '',
-            cloudinaryResourceType: cRes.resourceType || '',
-            name,
-            fileName: name,
-            fileType: file.type || 'application/octet-stream',
-            mimeType: file.type || 'application/octet-stream',
-            type: file.type || 'application/octet-stream',
-            fileSize: Number(file.size) || 0,
-            updatedAt: Date.now()
-          };
-          await Promise.all(FILES_COLLECTIONS.map(collectionName => setDoc(
-            doc(driveDb, 'users', uid, collectionName, id), cloudinaryMetadata, { merge: true }
-          ).catch(error => {
-            console.warn(`[Drive Cloudinary Metadata] Could not update ${collectionName}:`, error.message);
-          })));
-        })
-        .catch(cErr => console.warn('[Drive Cloudinary Mirror] Skipped or timed out:', cErr.message));
+      // Non-blocking Cloudinary mirror when primary upload used Firebase Storage
+      if (firebaseUploaded && !cloudinaryMeta?.url) {
+        uploadToCloudinary(file, `users/${uid}/drive`, () => {}, 30_000)
+          .then(async cRes => {
+            if (!cRes?.url) throw new Error('Cloudinary returned no file URL.');
+            const cloudinaryMetadata = {
+              cloudinaryUrl: cRes.url,
+              cloudinaryPublicId: cRes.publicId || '',
+              cloudinaryResourceType: cRes.resourceType || '',
+              expiresAt: cRes.expiresAt || (Date.now() + 30 * 24 * 60 * 60 * 1000),
+              name,
+              fileName: name,
+              fileType: file.type || 'application/octet-stream',
+              mimeType: file.type || 'application/octet-stream',
+              type: file.type || 'application/octet-stream',
+              fileSize: Number(file.size) || 0,
+              updatedAt: Date.now()
+            };
+            await Promise.all(FILES_COLLECTIONS.map(collectionName => setDoc(
+              doc(driveDb, 'users', uid, collectionName, id), cloudinaryMetadata, { merge: true }
+            ).catch(error => {
+              console.warn(`[Drive Cloudinary Metadata] Could not update ${collectionName}:`, error.message);
+            })));
+          })
+          .catch(cErr => console.warn('[Drive Cloudinary Mirror] Skipped or timed out:', cErr.message));
+      }
 
       return metadata;
     } catch (error) {
-      await Promise.all(FILES_COLLECTIONS.map(collectionName => deleteDoc(doc(driveDb, 'users', uid, collectionName, id)).catch(() => {})));
-      await deleteObject(storageRef).catch(() => {});
-      throw new Error(`The file uploaded, but Drive could not save its directory record: ${error.message}`);
+      if (firebaseUploaded) await deleteObject(storageRef).catch(() => {});
+      throw new Error(`Could not save Drive directory record: ${error.message}`);
     }
   },
 

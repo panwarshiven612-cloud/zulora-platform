@@ -81,24 +81,35 @@ export function parseVideoEditInstructions(instruction = '', explicit = {}) {
 }
 
 async function uploadEditedMp4(filePath, signal) {
-  const cloudName = String(process.env.CLOUDINARY_CLOUD_NAME || process.env.VITE_CLOUDINARY_CLOUD_NAME || 't3dkhv0z').trim();
-  const uploadPreset = String(process.env.CLOUDINARY_UPLOAD_PRESET || process.env.VITE_CLOUDINARY_PRESET || 'zulora_unsigned').trim();
+  const cloudCandidates = [
+    process.env.CLOUDINARY_CLOUD_NAME || process.env.VITE_CLOUDINARY_CLOUD_NAME || 'g2udlmgl',
+    't3dkhv0z'
+  ].filter((c, i, a) => c && a.indexOf(c) === i);
+  const presetCandidates = [
+    process.env.CLOUDINARY_UPLOAD_PRESET || process.env.VITE_CLOUDINARY_PRESET || 'zulora_unsigned',
+    'ml_default'
+  ].filter((p, i, a) => p && a.indexOf(p) === i);
   const bytes = await readFile(filePath);
-  try {
-    const form = new FormData();
-    form.append('file', new Blob([bytes], { type: 'video/mp4' }), `zulora-edited-${Date.now()}.mp4`);
-    form.append('upload_preset', uploadPreset);
-    form.append('folder', 'zulora/edited-video');
-    const res = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/video/upload`, {
-      method: 'POST',
-      body: form,
-      signal
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data.secure_url) {
-      return { url: data.secure_url, bytes: bytes.length, storage: 'cloudinary' };
+  for (const cloudName of cloudCandidates) {
+    for (const uploadPreset of presetCandidates) {
+      try {
+        const form = new FormData();
+        form.append('file', new Blob([bytes], { type: 'video/mp4' }), `zulora-edited-${Date.now()}.mp4`);
+        form.append('upload_preset', uploadPreset);
+        form.append('folder', 'zulora/edited-video');
+        form.append('tags', 'zulora_30d_ttl');
+        const res = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/video/upload`, {
+          method: 'POST',
+          body: form,
+          signal
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.secure_url) {
+          return { url: data.secure_url, publicId: data.public_id || '', bytes: bytes.length, storage: 'cloudinary' };
+        }
+      } catch { /* try next preset/cloud */ }
     }
-  } catch { /* fall back to inline mp4 if small */ }
+  }
 
   if (bytes.length <= 12_000_000) {
     return { url: `data:video/mp4;base64,${bytes.toString('base64')}`, bytes: bytes.length, storage: 'inline' };
@@ -121,13 +132,15 @@ export default async function handler(req, res) {
 
   const uid = await verifyRequestUser(req).catch(() => null);
   const rawDataUrl = String(body.videoBase64 || body.video || '');
+  const videoUrl = String(body.videoUrl || '').trim();
   const filename = String(body.filename || body.name || 'clip.mp4');
   const instruction = String(body.instruction || body.prompt || '').trim();
   const match = rawDataUrl.match(/^(?:data:([^;]+);base64,)?([A-Za-z0-9+/=\r\n]+)$/);
-  if (!match?.[2]) return respond(res, 400, { error: 'Provide a valid MP4/MOV/WEBM/MKV video.' });
+  const hasRemoteUrl = /^https:\/\/[^\s]+$/i.test(videoUrl);
+  if (!match?.[2] && !hasRemoteUrl) return respond(res, 400, { error: 'Provide a valid MP4/MOV/WEBM/MKV video or Cloudinary video URL.' });
 
   let ext;
-  try { ext = validateVideoUploadFormat(filename, match[1] || body.mimeType || 'video/mp4'); }
+  try { ext = validateVideoUploadFormat(filename, match?.[1] || body.mimeType || 'video/mp4'); }
   catch (err) { return respond(res, 400, { error: err.message }); }
 
   const workDir = await mkdtemp(join(tmpdir(), 'zulora-vedit-'));
@@ -135,7 +148,15 @@ export default async function handler(req, res) {
   const outputPath = join(workDir, 'edited.mp4');
 
   try {
-    await writeFile(inputPath, Buffer.from(match[2], 'base64'));
+    if (match?.[2]) {
+      await writeFile(inputPath, Buffer.from(match[2], 'base64'));
+    } else {
+      const remoteResp = await fetch(videoUrl, { signal: AbortSignal.timeout(25_000) });
+      if (!remoteResp.ok) throw new Error(`Could not fetch uploaded video URL (HTTP ${remoteResp.status}).`);
+      const remoteBuf = Buffer.from(await remoteResp.arrayBuffer());
+      if (remoteBuf.length < 512) throw new Error('Persisted video stream was empty.');
+      await writeFile(inputPath, remoteBuf);
+    }
     const metadata = await probeVideoMetadata(inputPath);
     const usage = uid ? await getTokenUsageStatus(uid).catch(() => null) : null;
     const tier = String(usage?.planTier || 'free').toLowerCase().includes('pro') ? 'pro' : 'free';

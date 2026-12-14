@@ -96,11 +96,13 @@ import { analyzeUploadedVideo, buildVideoContextSummary, MAX_INLINE_VIDEO_BYTES 
 import { formatZuloraModelDisplay } from '../lib/ai/models';
 import { WeatherSummaryCard, ProductShowcaseGrid, StructuredCalloutCard, BentoGridCards } from './chat/RichAnswerBlocks';
 import VideoHighlightClipper from './video/VideoHighlightClipper';
+import VideoContactGridDrawer from './video/VideoContactGridDrawer';
 import RemindersDrawer from './chat/RemindersDrawer';
 import ZuloraDriveModal from './drive/ZuloraDriveModal';
 import ZuloraLogo from './ZuloraLogo';
 import { driveAuth } from '../config/firebaseDrive';
 import { uploadGeneratedAssetToDrive, zuloraDriveService } from '../services/zuloraDriveService';
+import { CLOUDINARY_TTL_MS, purgeExpiredLocalGalleryMedia, uploadToCloudinary } from '../services/cloudinaryService';
 import { requestLimits } from '../services/generationApi';
 
 /* ============================================================
@@ -550,7 +552,7 @@ const TypingIndicator = () => (
 /* ============================================================
    MESSAGE BUBBLE
    ============================================================ */
-const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onOpenSwarmSandbox, onReconnect, onSwitchModel, onOpenPricing, onSendOptionAnswer, onResumeChatCheckpoint, getVideoSourceFile, onExportPdf }) => {
+const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onOpenSwarmSandbox, onOpenContactGrid, onReconnect, onSwitchModel, onOpenPricing, onSendOptionAnswer, onResumeChatCheckpoint, getVideoSourceFile, onExportPdf }) => {
   const isUser = message.role === 'user';
   const timestamp = message.timestamp
     ? new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -732,32 +734,17 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
                   </details>}
                 </div>
               )}
-              {Array.isArray(message.videoFrames) && message.videoFrames.length > 0 && (
-                <div className="mt-3 rounded-2xl border border-sky-200/80 bg-white/85 p-3 shadow-xs dark:border-slate-700/80 dark:bg-slate-900/75">
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-300">
-                      Video Frame Contact Grid ({message.videoFrames.length} thin slices)
-                    </span>
-                    <span className="text-[10px] text-slate-500">Visual Timeline Analyzed</span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4 md:grid-cols-6">
-                    {message.videoFrames.slice(0, 12).map((vf, fIdx) => (
-                      <a
-                        key={`${vf.timestamp || fIdx}-${fIdx}`}
-                        href={vf.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="group relative overflow-hidden rounded-lg border border-slate-200/80 bg-slate-950 dark:border-slate-700"
-                      >
-                        <img src={vf.url} alt={`Frame ${vf.timestamp || fIdx}`} className="h-14 w-full object-cover transition group-hover:scale-105" />
-                        {vf.timestamp && (
-                          <span className="absolute bottom-0.5 right-0.5 rounded bg-black/75 px-1 py-0.5 font-mono text-[9px] font-bold text-white">
-                            {vf.timestamp}
-                          </span>
-                        )}
-                      </a>
-                    ))}
-                  </div>
+              {((Array.isArray(message.videoFrames) && message.videoFrames.length > 0) || (Array.isArray(message.images) && message.images.length > 0 && message.provider === 'Zulora Video Analyst')) && onOpenContactGrid && (
+                <div className="mt-3">
+                  <button
+                    type="button"
+                    onClick={() => onOpenContactGrid(message)}
+                    className="inline-flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50/85 px-3 py-1.5 text-xs font-bold text-sky-700 shadow-xs transition hover:bg-sky-100 dark:border-sky-800/80 dark:bg-sky-950/50 dark:text-sky-300"
+                  >
+                    <Layers className="h-3.5 w-3.5 text-sky-500" />
+                    Inspect 3-FPS Contact Grid &amp; Frames ({message.videoFrames?.length || message.images?.length || 0} slices)
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               )}
               {Array.isArray(message.videoHighlights) && message.videoHighlights.length > 0 && (
@@ -766,6 +753,7 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
                   duration={Number(message.videoContext?.metadata?.duration) || 30}
                   highlights={message.videoHighlights}
                   sourceFile={getVideoSourceFile?.(message.videoCacheId) || null}
+                  sourceUrl={message.videoSourceUrl || message.videoContext?.videoUrl || ''}
                 />
               )}
               {message.generatedImageUrl && (
@@ -947,8 +935,8 @@ MessageBubble.displayName = 'MessageBubble';
 /* ============================================================
    WELCOME / EMPTY STATE
    ============================================================ */
-const WelcomeScreen = ({ user, onSuggestion, creditSummary, onOpenUsage, onOpenPricing }) => (
-  <div className="flex-1 flex flex-col items-center justify-center p-6 md:p-10 space-y-7 animate-scale-in">
+const WelcomeScreen = ({ user, onSuggestion }) => (
+  <div className="flex-1 flex flex-col items-center justify-center p-6 md:p-10 space-y-8 animate-scale-in">
     {/* Hero */}
     <div className="text-center space-y-3">
       <div className="relative inline-flex">
@@ -962,58 +950,6 @@ const WelcomeScreen = ({ user, onSuggestion, creditSummary, onOpenUsage, onOpenP
         <p className="text-slate-500 dark:text-slate-400 text-sm md:text-base">Ask a question or choose a prompt to get started.</p>
       </div>
     </div>
-
-    {/* Live Real-Time Token / Credit Counter Card */}
-    {creditSummary && (
-      <div className="w-full max-w-4xl rounded-2xl border border-sky-200/80 bg-white/85 p-3.5 shadow-sm backdrop-blur-xl dark:border-slate-800 dark:bg-slate-900/75 sm:px-5 sm:py-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-sky-500 to-indigo-600 px-3 py-1 text-[11px] font-bold text-white shadow-xs">
-              <Crown className="h-3 w-3" /> {creditSummary.planLabel} Plan
-            </span>
-            <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-              {creditSummary.subscriptionDaysLeft !== null
-                ? `${creditSummary.subscriptionDaysLeft} day${creditSummary.subscriptionDaysLeft === 1 ? '' : 's'} left`
-                : 'Forever Free Access'}
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="inline-flex items-center gap-1 font-bold text-sky-700 dark:text-sky-300">
-              <Zap className="h-3.5 w-3.5 text-sky-500" />
-              {creditSummary.remainingTokens.toLocaleString()} / {creditSummary.tokenLimit.toLocaleString()} tokens left
-            </span>
-            <span className="text-slate-400">·</span>
-            <span className="font-semibold text-slate-600 dark:text-slate-300">
-              {creditSummary.chatRemaining}/{creditSummary.chatLimit} chats left
-            </span>
-            {onOpenUsage && (
-              <button
-                type="button"
-                onClick={onOpenUsage}
-                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:border-sky-300 hover:text-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-              >
-                Details
-              </button>
-            )}
-            {creditSummary.tier === 'free' && onOpenPricing && (
-              <button
-                type="button"
-                onClick={onOpenPricing}
-                className="rounded-lg azure-gradient-btn px-2.5 py-1 text-[11px] font-bold text-white shadow-xs"
-              >
-                Upgrade
-              </button>
-            )}
-          </div>
-        </div>
-        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
-          <div
-            className="h-full rounded-full bg-gradient-to-r from-sky-500 via-cyan-400 to-indigo-500 transition-all duration-500"
-            style={{ width: `${Math.max(2, Math.min(100, 100 - creditSummary.usedPercent))}%` }}
-          />
-        </div>
-      </div>
-    )}
 
     {/* Suggestion Cards */}
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 w-full max-w-5xl xl:max-w-6xl 2xl:max-w-7xl mx-auto">
@@ -1078,6 +1014,14 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   const [swarmQuota, setSwarmQuota] = useState({ allowed: true, used: 0, limit: 5, remaining: 5, tierLabel: 'Free' });
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [driveOpen, setDriveOpen] = useState(false);
+  const [contactGridModal, setContactGridModal] = useState(null);
+  const [savingChatDrive, setSavingChatDrive] = useState(false);
+  const lastPersistedVideoUrlRef = useRef('');
+  const lastPersistedImageUrlRef = useRef('');
+
+  useEffect(() => {
+    purgeExpiredLocalGalleryMedia(currentUser?.uid || 'guest');
+  }, [currentUser?.uid]);
 
   const refreshSwarmQuota = useCallback(async () => {
     const effectiveIsPro = Boolean(isPro || userProfile?.isPro || /pro|ultra/i.test(String(userProfile?.planTier || userProfile?.tier || '')));
@@ -1270,6 +1214,8 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       if (!isResume) {
         await recordSwarmDailyUsage(currentUser?.uid);
         await refreshSwarmQuota().catch(() => {});
+        await recordUsage('chat', false, Number(liveSwarm.tokenUsage?.totalTokens) || 2500).catch(() => {});
+        refreshLiveLimits().catch(() => {});
       }
 
       const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -1520,6 +1466,16 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       messagePreviewUrlsRef.current.clear();
     }
     lastActiveSessionIdRef.current = nextSessionId;
+    const savedVideoAsset = activeSession?.mediaAssets?.videoUrl
+      || (Array.isArray(activeSession?.messages) ? [...activeSession.messages].reverse().find(m => m?.videoSourceUrl || m?.videoContext?.videoUrl) : null);
+    lastPersistedVideoUrlRef.current = typeof savedVideoAsset === 'string'
+      ? savedVideoAsset
+      : (savedVideoAsset?.videoSourceUrl || savedVideoAsset?.videoContext?.videoUrl || '');
+    const savedImgAsset = activeSession?.mediaAssets?.imageUrl
+      || (Array.isArray(activeSession?.messages) ? [...activeSession.messages].reverse().find(m => m?.cloudinaryImageUrl || m?.generatedImageUrl) : null);
+    lastPersistedImageUrlRef.current = typeof savedImgAsset === 'string'
+      ? savedImgAsset
+      : (savedImgAsset?.cloudinaryImageUrl || savedImgAsset?.generatedImageUrl || '');
     const sessionIsProcessing = Array.from(activeRequestsRef.current.values()).includes(nextSessionId);
     setLoading(sessionIsProcessing);
     setShowThinking(sessionIsProcessing);
@@ -2155,9 +2111,58 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         isCoding: codeGenerationRequest
       });
       const videoAttachFile = videoFiles[0] || activeAttachedFiles.find(file => attachmentMimeType(file).startsWith('video/'));
+      const imageAttachFile = activeAttachedFiles.find(isImageAttachment) || null;
+      const persistedSessionVideoUrl = lastPersistedVideoUrlRef.current || '';
+      const persistedSessionImageUrl = lastPersistedImageUrlRef.current || '';
       const hasVideoAttach = Boolean(videoAttachFile) || attachmentPayloads.some(p => p.mimeType?.startsWith('video/'));
-      const videoEditRequest = hasVideoAttach && isVideoEditIntent(basePrompt);
-      const imageGenRequest = !videoEditRequest && !searchIntent.wantsImages && (isImageGenIntent(basePrompt) || isImageEditIntent(basePrompt, hasImageAttach));
+      const hasFollowupVideoEdit = !hasVideoAttach && Boolean(persistedSessionVideoUrl) && isVideoEditIntent(basePrompt);
+      const hasFollowupImageEdit = !hasImageAttach && Boolean(persistedSessionImageUrl) && isImageEditIntent(basePrompt, true);
+      const videoEditRequest = (hasVideoAttach || hasFollowupVideoEdit) && isVideoEditIntent(basePrompt);
+      const imageGenRequest = !videoEditRequest && !searchIntent.wantsImages && (isImageGenIntent(basePrompt) || isImageEditIntent(basePrompt, hasImageAttach) || hasFollowupImageEdit);
+
+      // Persist uploaded image or video to Cloudinary + Library (with 30-day auto-expiry lifecycle)
+      let persistedVideoUrl = persistedSessionVideoUrl;
+      let persistedImageUrl = persistedSessionImageUrl;
+      if (videoAttachFile) {
+        uploadToCloudinary(videoAttachFile, `users/${currentUser?.uid || 'guest'}/chat`, undefined, 35_000)
+          .then(cRes => {
+            if (!cRes?.url) return;
+            persistedVideoUrl = cRes.url;
+            lastPersistedVideoUrlRef.current = cRes.url;
+            if (currentUser?.uid) {
+              firestoreService.saveAsset(currentUser.uid, {
+                type: 'video',
+                url: cRes.url,
+                publicId: cRes.publicId,
+                fileName: videoAttachFile.name,
+                prompt: basePrompt,
+                expiresAt: cRes.expiresAt || (Date.now() + CLOUDINARY_TTL_MS),
+                provider: 'Cloudinary'
+              }).catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
+      if (imageAttachFile) {
+        uploadToCloudinary(imageAttachFile, `users/${currentUser?.uid || 'guest'}/chat`, undefined, 25_000)
+          .then(cRes => {
+            if (!cRes?.url) return;
+            persistedImageUrl = cRes.url;
+            lastPersistedImageUrlRef.current = cRes.url;
+            if (currentUser?.uid) {
+              firestoreService.saveAsset(currentUser.uid, {
+                type: 'image',
+                url: cRes.url,
+                publicId: cRes.publicId,
+                fileName: imageAttachFile.name,
+                prompt: basePrompt,
+                expiresAt: cRes.expiresAt || (Date.now() + CLOUDINARY_TTL_MS),
+                provider: 'Cloudinary'
+              }).catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
 
       if (guestMode && !currentUser?.uid && (imageGenRequest || videoEditRequest)) {
         setShowGuestUpgrade(true);
@@ -2249,6 +2254,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
             const videoContextRecord = {
               filename: videoAnalysisFile.name,
               cacheId: vRes.cacheId,
+              videoUrl: persistedVideoUrl || vRes.videoUrl || '',
               metadata: vRes.metadata,
               timeline: vRes.timeline || '',
               transcript: vRes.transcript || null,
@@ -2266,6 +2272,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
               images: sheetImages,
               videoFrames: thinFrameGrid,
               videoCacheId: vRes.cacheId,
+              videoSourceUrl: persistedVideoUrl || vRes.videoUrl || '',
               videoContext: videoContextRecord,
               videoHighlights: Array.isArray(vRes.highlights) ? vRes.highlights : [],
               queryTime: elapsed,
@@ -2314,21 +2321,24 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         fullPrompt += `\n\n[REFERENCE IMAGE-TO-BUILD DIRECTIVE]\nInspect every uploaded reference image closely and translate its visual aesthetic, palette, typography, spatial layout, lighting, procedural textures, and interactive mechanics into ONE complete, runnable high-token HTML5/JS/Three.js/SVG build inside a single \`\`\`html\`\`\` code block with zero truncation.`;
       }
 
-      if (videoEditRequest && videoAttachFile) {
-        pushThinkingStep('Probing video specifications (ffprobe)', 'running');
+      if (videoEditRequest && (videoAttachFile || persistedVideoUrl)) {
+        pushThinkingStep('Preparing user video for real editing...', 'running');
         try {
           let editedVideo = null;
-          if (/\b(trim|cut|clip|speed|slow|faster|grayscale|black|sepia|vibrant|sharpen|filter)\b/i.test(basePrompt)) {
-            const videoDataUrl = await getAttachmentDataUrl(videoAttachFile, generationController.signal);
+          if (persistedVideoUrl || /\b(trim|cut|clip|speed|slow|faster|grayscale|black|sepia|vibrant|sharpen|filter)\b/i.test(basePrompt)) {
+            const videoDataUrl = videoAttachFile && videoAttachFile.size <= 2_100_000
+              ? await getAttachmentDataUrl(videoAttachFile, generationController.signal)
+              : '';
             const idToken = currentUser?.getIdToken ? await currentUser.getIdToken().catch(() => '') : '';
             const editResp = await fetch('/api/video/edit', {
               method: 'POST',
               signal: generationController.signal,
               headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
               body: JSON.stringify({
-                videoBase64: videoDataUrl,
-                filename: videoAttachFile.name,
-                mimeType: attachmentMimeType(videoAttachFile),
+                ...(videoDataUrl ? { videoBase64: videoDataUrl } : {}),
+                ...(persistedVideoUrl ? { videoUrl: persistedVideoUrl } : {}),
+                filename: videoAttachFile?.name || 'uploaded-video.mp4',
+                mimeType: videoAttachFile ? attachmentMimeType(videoAttachFile) : 'video/mp4',
                 instruction: basePrompt
               })
             });
@@ -2337,7 +2347,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
               if (editData?.url) editedVideo = { url: editData.url };
             }
           }
-          if (!editedVideo) {
+          if (!editedVideo && videoAttachFile) {
             editedVideo = await runFullVideoPipeline(videoAttachFile, basePrompt, p => {
               pushThinkingStep(`${p.stage}: ${p.message || ''}`, p.stage === 'Done' ? 'done' : 'running', `${p.percent}%`);
             }, currentUser, generationController.signal);
@@ -2374,20 +2384,22 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       }
 
       if (imageGenRequest) {
-        pushThinkingStep(hasImageAttach ? 'Editing uploaded image with AI Studio 🎨' : 'Generating image with AI 🎨', 'running');
+        const isEditingActualImage = Boolean((hasImageAttach && attachmentPayloads.find(item => item.mimeType?.startsWith('image/'))) || persistedImageUrl);
+        pushThinkingStep(isEditingActualImage ? 'Editing your uploaded image with AI Studio 🎨' : 'Generating image with AI 🎨', 'running');
         try {
-          const referenceImage = attachmentPayloads.find(item => item.mimeType?.startsWith('image/'))?.base64 || null;
+          const referenceImage = attachmentPayloads.find(item => item.mimeType?.startsWith('image/'))?.base64 || persistedImageUrl || null;
           const imgResult = await apiRouter.generateImage(basePrompt, {
             currentUser,
-            sourceImage: hasImageAttach && referenceImage ? referenceImage : '',
-            operation: hasImageAttach ? 'edit' : 'generate',
+            sourceImage: isEditingActualImage && referenceImage ? referenceImage : '',
+            operation: isEditingActualImage ? 'edit' : 'generate',
             signal: generationController.signal
           });
           const imgUrl = imgResult?.url || imgResult?.imageUrl;
           if (!imgUrl) throw new Error('Image generation returned no downloadable image.');
+          lastPersistedImageUrlRef.current = imgUrl;
           let assetNotice = '';
           if (currentUser?.uid) {
-            await firestoreService.saveAsset(currentUser.uid, { type: 'image', url: imgUrl, prompt: basePrompt, provider: imgResult.provider || 'Zulora AI' })
+            await firestoreService.saveAsset(currentUser.uid, { type: 'image', url: imgUrl, prompt: basePrompt, expiresAt: Date.now() + CLOUDINARY_TTL_MS, provider: imgResult.provider || 'Zulora AI' })
               .catch(error => console.warn('Generated image could not be added to the Library:', error.message));
             assetNotice = '\n\nAdded to your Zulora Library & Image Studio.';
           }
@@ -2838,15 +2850,31 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
 
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200/60 bg-white/55 px-3 py-2 dark:border-slate-800/70 dark:bg-slate-950/25 sm:px-5">
         <div className="min-w-0"><p className="truncate text-xs font-bold text-slate-800 dark:text-slate-200">Zulora AI Chat</p><p className="hidden text-[10px] text-slate-400 sm:block">{guestMode ? `${guestUsage.remaining} free demo questions remaining` : 'Live web research, 3D/code synthesis & media studio ready'}</p></div>
-        {!guestMode && (
+        {!guestMode && messages.length > 0 && (
           <button
             type="button"
-            onClick={() => setIsUsageModalOpen(true)}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-sky-200/80 bg-sky-50/80 px-2.5 py-1 text-[10px] font-bold text-sky-700 hover:bg-sky-100 dark:border-sky-800/70 dark:bg-sky-950/40 dark:text-sky-300"
+            disabled={savingChatDrive}
+            onClick={async () => {
+              setSavingChatDrive(true);
+              try {
+                if (!driveAuth.currentUser) await zuloraDriveService.connect();
+                const transcriptMd = messages
+                  .map(m => `### ${m.role === 'user' ? 'You' : 'Zulora AI'}\n${m.displayContent || m.content || ''}\n`)
+                  .join('\n---\n\n');
+                const safeName = `${(activeSession?.title || 'zulora-chat').replace(/[^a-z0-9-_]+/gi, '-').slice(0, 50)}.md`;
+                const file = new File([transcriptMd], safeName, { type: 'text/markdown' });
+                await zuloraDriveService.uploadFileToDrive(file, 'Saved Chats');
+                window.dispatchEvent(new CustomEvent('zulora-toast', { detail: { title: 'Chat Saved to Zulora Drive', message: `${safeName} uploaded cleanly.` } }));
+              } catch (err) {
+                window.dispatchEvent(new CustomEvent('zulora-toast', { detail: { title: 'Zulora Drive Notice', message: err?.message || 'Could not save chat to Drive.' } }));
+              } finally {
+                setSavingChatDrive(false);
+              }
+            }}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-sky-200/80 bg-sky-50/80 px-2.5 py-1 text-[11px] font-bold text-sky-700 hover:bg-sky-100 disabled:opacity-50 dark:border-sky-800/70 dark:bg-sky-950/40 dark:text-sky-300"
           >
-            <Zap className="h-3 w-3 text-sky-500" />
-            <span>{creditSummary.remainingTokens.toLocaleString()} tok left</span>
-            <span className="hidden sm:inline text-slate-400">· {creditSummary.planLabel}</span>
+            <Cloud className="h-3.5 w-3.5 text-sky-500" />
+            <span>{savingChatDrive ? 'Saving...' : 'Save Chat to Drive'}</span>
           </button>
         )}
       </header>
@@ -2862,9 +2890,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
             <WelcomeScreen
               user={{ displayName: currentUser?.displayName || (guestMode ? 'Guest' : 'Shiven') }}
               onSuggestion={(q) => sendMessage(q)}
-              creditSummary={guestMode ? null : creditSummary}
-              onOpenUsage={() => setIsUsageModalOpen(true)}
-              onOpenPricing={() => setIsPricingModalOpen(true)}
             />
           ) : (
             <>
@@ -2889,6 +2914,16 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
                       attachmentPreviews={messageMedia.get(msg.id) || []}
                       exportArtifacts={exportArtifactsMap.get(msg.id) || []}
                       onOpenBuilder={setBuilderArtifact}
+                      onOpenContactGrid={msgObj => {
+                        setContactGridModal({
+                          open: true,
+                          title: msgObj.videoContext?.filename || 'Analyzed Video',
+                          duration: msgObj.videoContext?.metadata?.duration,
+                          fps: msgObj.videoContext?.sampledFps || 3,
+                          frames: Array.isArray(msgObj.videoFrames) ? msgObj.videoFrames : [],
+                          contactSheets: Array.isArray(msgObj.images) ? msgObj.images.map(im => im.url).filter(Boolean) : [],
+                        });
+                      }}
                       onOpenSwarmSandbox={runData => {
                         setSwarmState(runData);
                         setSwarmDrawerOpen(true);
@@ -3075,6 +3110,15 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         open={driveOpen}
         onClose={() => setDriveOpen(false)}
         onAttachDriveFile={file => addAttachments([file])}
+      />
+      <VideoContactGridDrawer
+        isOpen={Boolean(contactGridModal?.open)}
+        onClose={() => setContactGridModal(null)}
+        title={contactGridModal?.title}
+        duration={contactGridModal?.duration}
+        fps={contactGridModal?.fps}
+        frames={contactGridModal?.frames || []}
+        contactSheets={contactGridModal?.contactSheets || []}
       />
     </div>
   );

@@ -33,11 +33,13 @@ export interface CustomAd {
   title: string;
   description?: string;
   imageUrl?: string;
+  videoUrl?: string;
   targetUrl: string;
   ctaText?: string;
   sponsorName?: string;
   sponsorUid?: string;
   placement?: AdPlacement | string;
+  rewardedOptIn?: boolean;
   status?: AdStatus | string;
   approved?: boolean;
   budgetInr?: number;
@@ -109,11 +111,13 @@ function normalizeAdDoc(id: string, data: any, sourceCollection: string): Custom
     title: String(data.title || 'Featured Promotion').trim(),
     description: data.description ? String(data.description).trim() : undefined,
     imageUrl: data.imageUrl ? String(data.imageUrl).trim() : undefined,
+    videoUrl: data.videoUrl ? String(data.videoUrl).trim() : undefined,
     targetUrl: String(data.targetUrl || 'https://zulora.in').trim(),
     ctaText: String(data.ctaText || 'Learn More').trim(),
     sponsorName: String(data.sponsorName || 'Zulora Partner').trim(),
     sponsorUid: data.sponsorUid || undefined,
     placement: data.placement || 'bottom_banner',
+    rewardedOptIn: data.rewardedOptIn !== false,
     status: data.status || (data.approved ? 'active' : 'pending'),
     approved: Boolean(data.approved || data.status === 'active' || data.status === 'approved'),
     budgetInr: Number(data.budgetInr || 0),
@@ -319,12 +323,14 @@ export async function getActiveAds(placement?: AdPlacement | string): Promise<Cu
   deduped.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
 
   if (placement) {
-    return deduped.filter(a => {
-      if (!a.placement) return true;
+    const matched = deduped.filter(a => {
+      if (!a.placement || a.placement === 'all') return true;
       if (a.placement === placement) return true;
+      if (placement === 'rewarded_modal' && (a.rewardedOptIn || a.videoUrl || a.imageUrl)) return true;
       if (placement === 'chat_sponsored_card' && a.placement === 'bottom_banner') return true;
       return false;
     });
+    return matched.length ? matched : deduped;
   }
 
   return deduped;

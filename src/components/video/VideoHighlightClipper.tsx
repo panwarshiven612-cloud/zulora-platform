@@ -7,6 +7,7 @@ interface VideoHighlightClipperProps {
   duration: number;
   highlights: VideoHighlightSegment[];
   sourceFile?: File | null;
+  sourceUrl?: string;
   authToken?: string;
 }
 
@@ -15,6 +16,7 @@ export default function VideoHighlightClipper({
   duration,
   highlights,
   sourceFile,
+  sourceUrl,
   authToken
 }: VideoHighlightClipperProps) {
   const safeDuration = Math.max(1, Number(duration) || 10);
@@ -51,24 +53,27 @@ export default function VideoHighlightClipper({
 
   const handleExtractClip = async () => {
     if (clipping) return;
-    if (!sourceFile) {
-      setClipError('Original video buffer is no longer in memory (re-attach or run FFmpeg command below).');
+    if (!sourceFile && !sourceUrl) {
+      setClipError('Upload or attach this video once so its Cloudinary media link stays ready for clipping.');
       return;
     }
     setClipping(true);
     setClipError('');
     setClipStatus('Preparing clip segment...');
     try {
-      // Try server FFmpeg trim first when file fits safely in transfer limit (~2.1 MB)
-      if (sourceFile.size <= 2_100_000) {
+      // Server FFmpeg trim via persisted Cloudinary URL OR compact inline buffer
+      if (sourceUrl || (sourceFile && sourceFile.size <= 2_100_000)) {
         try {
           setClipStatus('Trimming high-precision MP4 on Zulora server...');
-          const dataUrl = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result || ''));
-            reader.onerror = () => reject(new Error('Failed to read local file'));
-            reader.readAsDataURL(sourceFile);
-          });
+          let dataUrl = '';
+          if (sourceFile && sourceFile.size <= 2_100_000) {
+            dataUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result || ''));
+              reader.onerror = () => reject(new Error('Failed to read local file'));
+              reader.readAsDataURL(sourceFile);
+            });
+          }
           const resp = await fetch('/api/video/edit', {
             method: 'POST',
             headers: {
@@ -77,9 +82,10 @@ export default function VideoHighlightClipper({
             },
             body: JSON.stringify({
               action: 'trim',
-              videoBase64: dataUrl,
+              ...(dataUrl ? { videoBase64: dataUrl } : {}),
+              ...(sourceUrl ? { videoUrl: sourceUrl } : {}),
               filename,
-              mimeType: sourceFile.type || 'video/mp4',
+              mimeType: sourceFile?.type || 'video/mp4',
               startSec: validStart,
               endSec: validEnd,
               instruction: `trim from ${validStart}s to ${validEnd}s`
@@ -101,7 +107,7 @@ export default function VideoHighlightClipper({
       }
 
       setClipStatus('Extracting highlight clip directly in browser...');
-      const blob = await trimVideoInBrowser(sourceFile, validStart, validEnd, pct => {
+      const blob = await trimVideoInBrowser(sourceFile || (sourceUrl as string), validStart, validEnd, pct => {
         setClipStatus(`Capturing clip frames (${pct}%)...`);
       });
       const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';

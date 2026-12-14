@@ -21,6 +21,7 @@ import { firestoreService, getTokenUsagePercent } from '../services/firestoreSer
 import { downloadMedia } from '../services/downloadService';
 import { driveAuth } from '../config/firebaseDrive';
 import { uploadGeneratedAssetToDrive } from '../services/zuloraDriveService';
+import { CLOUDINARY_TTL_MS } from '../services/cloudinaryService';
 import HtmlVideoStudio from './HtmlVideoStudio';
 import VideoEditorAgent from './VideoEditorAgent';
 
@@ -114,7 +115,8 @@ export const VideoGenerator = () => {
         motionSpeed,
         duration: result.duration || duration,
         provider: result.provider,
-        model: result.model
+        model: result.model,
+        expiresAt: Date.now() + CLOUDINARY_TTL_MS
       };
 
       const saved = await firestoreService.saveAsset(currentUser.uid, videoAsset);

@@ -81,7 +81,8 @@ export const UserAdDashboard: React.FC<UserAdDashboardProps> = ({ onClose }) => 
     ctaText: 'Learn More',
     sponsorName: currentUser?.displayName || 'Promoted Brand',
     budgetInr: 100,
-    placement: 'bottom_banner' as const
+    placement: 'bottom_banner' as string,
+    rewardedOptIn: true,
   });
 
   const notify = (type: 'success' | 'error', msg: string) => {
@@ -191,7 +192,8 @@ export const UserAdDashboard: React.FC<UserAdDashboardProps> = ({ onClose }) => 
         ctaText: 'Learn More',
         sponsorName: currentUser?.displayName || '',
         budgetInr: 100,
-        placement: 'bottom_banner'
+        placement: 'bottom_banner',
+        rewardedOptIn: true,
       });
       setTab('campaigns');
       await loadData();
@@ -425,6 +427,20 @@ export const UserAdDashboard: React.FC<UserAdDashboardProps> = ({ onClose }) => 
                 ≈ {Math.floor(Math.max(0, Number(form.budgetInr) || 0) * VIEWS_PER_INR).toLocaleString()} impressions across Zulora chat &amp; sidebar
               </p>
             </div>
+
+            <label className="flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50 px-3 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(form.rewardedOptIn)}
+                onChange={e => setForm(f => ({
+                  ...f,
+                  rewardedOptIn: e.target.checked,
+                  placement: e.target.checked ? 'rewarded_modal' : 'bottom_banner',
+                }))}
+                className="h-4 w-4 accent-sky-500"
+              />
+              <span>Deliver this campaign inside Earn Free Pro (Rewarded Watch Ads)</span>
+            </label>
 
             <button
               type="submit"

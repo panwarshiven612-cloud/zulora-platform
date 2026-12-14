@@ -8,6 +8,7 @@ import { useAuth } from '../context/AuthContext';
 import { driveAuth } from '../config/firebaseDrive';
 import { firestoreService } from '../services/firestoreService';
 import { uploadGeneratedAssetToDrive, zuloraDriveService } from '../services/zuloraDriveService';
+import { CLOUDINARY_TTL_MS, purgeExpiredLocalGalleryMedia } from '../services/cloudinaryService';
 
 const formatBytes = bytes => {
   const value = Number(bytes) || 0;
@@ -52,9 +53,25 @@ export default function Library({ onInsertIntoChat }) {
 
   const refresh = useCallback(async () => {
     setLoading(true);
+    purgeExpiredLocalGalleryMedia(currentUser?.uid || 'guest');
     const tasks = [];
     if (currentUser?.uid) {
-      tasks.push(firestoreService.getUserAssets(currentUser.uid).then(items => setWorkspaceAssets(Array.isArray(items) ? items : [])).catch(() => setWorkspaceAssets([])));
+      tasks.push(
+        firestoreService.getUserAssets(currentUser.uid).then(items => {
+          const list = Array.isArray(items) ? items : [];
+          const nowMs = Date.now();
+          const activeItems = [];
+          for (const item of list) {
+            const exp = Number(item?.expiresAt) || (Number(item?.createdAtMs || item?.createdAt) ? Number(item?.createdAtMs || item?.createdAt) + CLOUDINARY_TTL_MS : 0);
+            if (exp > 0 && exp <= nowMs) {
+              if (item?.id) firestoreService.deleteAsset(currentUser.uid, item.id).catch(() => {});
+            } else {
+              activeItems.push(item);
+            }
+          }
+          setWorkspaceAssets(activeItems);
+        }).catch(() => setWorkspaceAssets([]))
+      );
     }
     if (driveAuth.currentUser) {
       tasks.push(Promise.all([zuloraDriveService.listAllDriveFiles(), zuloraDriveService.getStorageUsage()])
@@ -153,7 +170,7 @@ export default function Library({ onInsertIntoChat }) {
             <div>
               <div className="mb-2 inline-flex items-center gap-2 rounded-full border border-sky-200 bg-white/70 px-3 py-1 text-[10px] font-bold uppercase tracking-[0.16em] text-sky-700 dark:border-sky-900/70 dark:bg-slate-900/60 dark:text-sky-300"><FolderOpen className="h-3.5 w-3.5" /> Asset Library</div>
               <h1 className="text-2xl font-black tracking-tight text-slate-900 dark:text-white sm:text-3xl">Your Zulora Library</h1>
-              <p className="mt-1 max-w-2xl text-sm text-slate-500 dark:text-slate-400">Generated images, videos, uploaded documents, and files synchronized to Zulora Drive.</p>
+              <p className="mt-1 max-w-2xl text-sm text-slate-500 dark:text-slate-400">Generated images, videos, uploaded documents, and files synchronized to Zulora Drive. Cloud media auto-expires after 30 days to keep storage clean.</p>
             </div>
             <div className="flex flex-wrap gap-2">
               {!driveUser ? <button type="button" onClick={connectDrive} disabled={Boolean(busy)} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-sky-600 px-4 text-sm font-bold text-white shadow-lg shadow-sky-600/20 disabled:opacity-60"><Cloud className="h-4 w-4" />{busy === 'connect' ? 'Connecting…' : 'Connect Zulora Drive'}</button> : <div className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-xs font-bold text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200"><Check className="h-4 w-4" /> Drive connected</div>}

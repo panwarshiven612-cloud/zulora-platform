@@ -2,6 +2,8 @@
  * processor.ts — Shared Video Understanding Types, Tier Limits & Client Bridge
  */
 
+import { uploadToCloudinary } from '../../services/cloudinaryService';
+
 export const VIDEO_TIER_MAX_SECONDS: Record<'free' | 'pro' | 'ultra', number> = {
   free: 40,
   pro: 60,
@@ -47,6 +49,7 @@ export interface VideoAnalysisResponse {
   frameCount: number;
   sceneChangeCount: number;
   contactSheets: string[];
+  videoUrl?: string;
   frames?: Array<{ timestamp?: string; timestampSec?: number; mimeType?: string; dataUrl?: string; base64?: string }>;
   highlights?: VideoHighlightSegment[];
   transcript: {
@@ -60,10 +63,10 @@ export interface VideoAnalysisResponse {
 
 export function resolveAdaptiveFpsClient(durationSeconds: number): number {
   const d = Math.max(0.1, Number(durationSeconds) || 0);
-  if (d <= 10) return 2;
+  if (d <= 15) return 3;
+  if (d <= 30) return 2;
   if (d <= 60) return 1;
-  if (d <= 600) return 0.25;
-  return Math.min(0.2, 60 / d);
+  return Math.min(0.5, 48 / d);
 }
 
 function formatMmSsClient(totalSeconds: number): string {
@@ -179,11 +182,11 @@ function probeAndSampleVideoInBrowser(
         };
 
         const sampledFps = resolveAdaptiveFpsClient(duration);
-        // Extract up to 12 crisp frames evenly across duration to keep mobile seeking fast and payload < 1.5 MB
-        const targetCount = Math.min(12, Math.max(4, Math.ceil(duration * sampledFps)));
+        // Sample up to 36 crisp timestamped frames (up to 3 FPS for <=12-15s clips) for deep visual accuracy
+        const targetCount = Math.min(36, Math.max(6, Math.ceil(duration * sampledFps)));
         const step = duration / targetCount;
 
-        const maxEdge = 640;
+        const maxEdge = 480;
         const scale = Math.min(1, maxEdge / Math.max(width, height));
         const frameW = Math.max(160, Math.round((width * scale) / 2) * 2);
         const frameH = Math.max(120, Math.round((height * scale) / 2) * 2);
@@ -195,7 +198,7 @@ function probeAndSampleVideoInBrowser(
         if (!ctx) throw new Error('Canvas 2D context unavailable.');
 
         const frames: VideoClientFrame[] = [];
-        const extractDeadline = Date.now() + 16_000;
+        const extractDeadline = Date.now() + 20_000;
         for (let i = 0; i < targetCount; i += 1) {
           if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
           if (Date.now() > extractDeadline && frames.length >= 2) break;
@@ -279,33 +282,12 @@ function probeAndSampleVideoInBrowser(
 }
 
 async function tryUploadVideoToCloudForAnalysis(file: File, signal?: AbortSignal): Promise<string> {
-  if (!file || file.size > 48 * 1024 * 1024) return '';
-  const cloudName = String((import.meta as any)?.env?.VITE_CLOUDINARY_CLOUD_NAME || 't3dkhv0z').trim();
-  const uploadPreset = String((import.meta as any)?.env?.VITE_CLOUDINARY_UPLOAD_PRESET || 'zulora_unsigned').trim();
-  if (!cloudName || !uploadPreset) return '';
-
-  const timeoutController = new AbortController();
-  const timer = typeof window !== 'undefined' ? window.setTimeout(() => timeoutController.abort(), 16_000) : null;
-  const onParentAbort = () => timeoutController.abort();
-  signal?.addEventListener('abort', onParentAbort, { once: true });
-
+  if (!file || file.size > 48 * 1024 * 1024 || signal?.aborted) return '';
   try {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('upload_preset', uploadPreset);
-    const res = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/video/upload`, {
-      method: 'POST',
-      body: formData,
-      signal: timeoutController.signal
-    });
-    if (!res.ok) return '';
-    const data = await res.json().catch(() => ({}));
-    return String(data?.secure_url || data?.url || '');
+    const res = await uploadToCloudinary(file, 'zulora/video-analysis', undefined, 25_000);
+    return String(res?.url || '');
   } catch {
     return '';
-  } finally {
-    if (timer !== null) window.clearTimeout(timer);
-    signal?.removeEventListener('abort', onParentAbort);
   }
 }
 
@@ -597,7 +579,7 @@ export async function analyzeUploadedVideo(
  * Captures both canvas frames and live audio (when captureStream is available) between startSec..endSec.
  */
 export async function trimVideoInBrowser(
-  file: File | Blob,
+  file: File | Blob | string,
   startSec: number,
   endSec: number,
   onProgress?: (percent: number) => void
@@ -605,8 +587,10 @@ export async function trimVideoInBrowser(
   if (typeof document === 'undefined' || typeof MediaRecorder === 'undefined') {
     throw new Error('Browser clip recorder is not supported on this device.');
   }
-  const objectUrl = URL.createObjectURL(file);
+  const isUrlInput = typeof file === 'string';
+  const objectUrl = isUrlInput ? file : URL.createObjectURL(file);
   const video = document.createElement('video');
+  if (isUrlInput) video.crossOrigin = 'anonymous';
   video.muted = true;
   video.playsInline = true;
   video.preload = 'auto';
@@ -681,7 +665,7 @@ export async function trimVideoInBrowser(
     return blob;
   } finally {
     try { video.pause(); } catch { /* ignore */ }
-    URL.revokeObjectURL(objectUrl);
+    if (!isUrlInput) URL.revokeObjectURL(objectUrl);
   }
 }
 

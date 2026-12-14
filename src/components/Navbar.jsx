@@ -124,16 +124,16 @@ const Navbar = ({ activeTab, setActiveTab, onOpenMobileSidebar, onOpenSettings, 
 
           
 
-          {/* Feedback / Help Assistant */}
+          {/* Zulora Support Floating Assistant */}
           <button
             type="button"
             onClick={() => setFeedbackOpen(true)}
-            title="Zulora Feedback & Help Assistant"
-            aria-label="Open Feedback & Help Assistant"
+            title="Zulora Support & Feedback Assistant"
+            aria-label="Open Zulora Support"
             className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200/60 dark:border-slate-700/50 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-sky-400/60 hover:text-sky-600 dark:hover:text-sky-400 glass-pearl dark:glass-dark transition-all"
           >
             <MessageSquarePlus className="w-3.5 h-3.5 text-sky-500" />
-            <span className="hidden lg:inline">Feedback</span>
+            <span className="hidden lg:inline">Zulora Support</span>
           </button>
 
           {/* Usage */}

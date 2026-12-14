@@ -24,7 +24,8 @@ import {
   KeyRound,
   Shield,
   Gift,
-  BarChart2
+  BarChart2,
+  RefreshCw
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { SidePanelAdSlot } from './ads/SidePanelAdSlot';
@@ -60,7 +61,19 @@ export const Sidebar = ({
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [resetCountdown, setResetCountdown] = useState('');
   const [serverUsage, setServerUsage] = useState(null);
+  const [refreshingUsage, setRefreshingUsage] = useState(false);
   const [clockNow, setClockNow] = useState(Date.now());
+
+  const refreshUsagePanel = async () => {
+    if (!currentUser) return;
+    setRefreshingUsage(true);
+    try {
+      const value = await requestLimits(currentUser);
+      if (value) setServerUsage(value);
+    } finally {
+      setRefreshingUsage(false);
+    }
+  };
 
   useEffect(() => {
     if (!currentUser) return undefined;
@@ -70,9 +83,14 @@ export const Sidebar = ({
       if (active && value) setServerUsage(value);
     };
     refresh();
-    const interval = window.setInterval(refresh, 30_000);
-    return () => { active = false; window.clearInterval(interval); };
-  }, [currentUser]);
+    window.addEventListener('zulora-usage-updated', refresh);
+    const interval = window.setInterval(refresh, 15_000);
+    return () => {
+      active = false;
+      window.removeEventListener('zulora-usage-updated', refresh);
+      window.clearInterval(interval);
+    };
+  }, [currentUser, safeUsage.tokenUsed, safeUsage.chatCount]);
 
   // Real-time cross-device chat session sync via Firestore onSnapshot
   useEffect(() => {
@@ -454,15 +472,27 @@ export const Sidebar = ({
       {/* Usage & Credit Summary Card */}
       <div className="p-3 border-t border-slate-200/80 dark:border-slate-800/80">
         <div className="p-3 rounded-2xl glass-pearl dark:glass-dark border border-slate-200 dark:border-slate-800/80 shadow-sm space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
               <Zap className="w-3.5 h-3.5 text-sky-500" />
               <span>Usage Limits</span>
             </span>
-            <span className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold flex items-center gap-1">
-              <Clock className="w-3 h-3 text-slate-400" />
-              <span>{tokenUsed > 0 ? `Credits reset in ${resetCountdown}` : '4-hour credit window'}</span>
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold flex items-center gap-1">
+                <Clock className="w-3 h-3 text-slate-400" />
+                <span>{tokenUsed > 0 ? `${resetCountdown}` : '4h window'}</span>
+              </span>
+              <button
+                type="button"
+                onClick={refreshUsagePanel}
+                disabled={refreshingUsage}
+                title="Refresh live token usage"
+                aria-label="Refresh usage"
+                className="p-1 rounded-md text-slate-400 hover:text-sky-500 hover:bg-sky-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 ${refreshingUsage ? 'animate-spin text-sky-500' : ''}`} />
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-3 gap-1.5" aria-label="Usage counters">
