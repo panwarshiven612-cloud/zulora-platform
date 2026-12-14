@@ -131,7 +131,7 @@ export const VideoGenerator = () => {
           setAssetNotice(`Video is in your Zulora AI gallery. Drive sync failed: ${error.message}`);
         }
       } else {
-        setAssetNotice('Video is in your Zulora AI gallery. Connect Zulora Drive in Connectors to sync generated media automatically.');
+        setAssetNotice('Video is in your Zulora AI gallery. Connect Zulora Drive to sync generated media automatically.');
       }
     } catch (err) {
       console.error('Video generation error:', err);

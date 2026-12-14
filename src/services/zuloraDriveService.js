@@ -309,7 +309,7 @@ export const zuloraDriveService = {
 };
 
 export async function uploadGeneratedAssetToDrive(asset, { signal } = {}) {
-  if (!driveAuth.currentUser) throw new Error('Connect Zulora Drive in the Connectors panel to sync generated media.');
+  if (!driveAuth.currentUser) throw new Error('Connect Zulora Drive to sync generated media.');
   const url = String(asset?.url || asset?.fileUrl || '').trim();
   if (!url) throw new Error('The generated file has no download URL.');
   const response = await fetch(url, { signal });

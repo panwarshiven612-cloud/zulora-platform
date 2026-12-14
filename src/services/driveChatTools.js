@@ -67,7 +67,7 @@ export async function executeDriveChatIntent(prompt, { files = [] } = {}) {
   const asksFiles = /\b(list|show|find|search|read|open|analyze|analyse|summarize|summarise|explain|look at)\b/i.test(text);
   if (!asksStorage && !asksUpload && !asksFiles) return null;
   if (!driveAuth.currentUser) {
-    return { handled: true, text: 'Connect Zulora Drive in the Connectors hub, then repeat this request. No Drive data was accessed.' };
+    return { handled: true, text: 'Connect Zulora Drive using the Drive button in chat, then repeat this request. No Drive data was accessed.' };
   }
 
   try {

@@ -19,6 +19,7 @@ import confetti from 'canvas-confetti';
 import { useAuth } from '../../context/AuthContext';
 import { firestoreService, TIERS } from '../../services/firestoreService';
 import { getActiveCustomAds, logAdImpression, logAdClick, CustomAd, DEFAULT_PROMO_AD } from './adAnalyticsService';
+import { RewardMediaPlayer } from './RewardMediaPlayer';
 
 export interface RewardModalProps {
   isOpen: boolean;
@@ -370,38 +371,17 @@ export const RewardModal: React.FC<RewardModalProps> = ({ isOpen, onClose }) => 
                 <span>Sponsored Video Playing</span>
               </div>
 
-              {/* Promotional Media Container */}
-              <div className="py-4 px-4 rounded-xl bg-slate-800/80 border border-slate-700/60 relative overflow-hidden">
-                {displayPromo?.imageUrl ? (
-                  displayPromo.imageUrl.endsWith('.mp4') || displayPromo.imageUrl.endsWith('.webm') ? (
-                    <video
-                      src={displayPromo.imageUrl}
-                      autoPlay
-                      muted
-                      loop
-                      playsInline
-                      className="w-full max-h-48 rounded-xl object-contain mx-auto mb-3 bg-slate-900"
-                    />
-                  ) : (
-                    <img
-                      src={displayPromo.imageUrl}
-                      alt={displayPromo.title}
-                      className="w-full max-h-44 rounded-xl object-contain mx-auto mb-3 bg-slate-900 shadow-md"
-                      onError={(e: React.SyntheticEvent<HTMLImageElement>) => {
-                        e.currentTarget.style.display = 'none';
-                      }}
-                    />
-                  )
-                ) : (
-                  /* High quality fallback promotional showcase when no custom ads uploaded yet */
-                  <div className="w-full py-5 px-3 rounded-xl bg-gradient-to-tr from-sky-900/60 via-indigo-950/60 to-purple-900/60 border border-sky-500/30 mb-3 text-center">
-                    <Crown className="w-10 h-10 text-amber-400 mx-auto mb-2 animate-bounce" />
-                    <p className="font-extrabold text-sm text-white">Zulora Pro Ultra Experience</p>
-                    <p className="text-[11px] text-sky-200 mt-1">Unlock 65k Token Budget, Instant Zulora Turbo LPU &amp; 20/day Zulora 4 Hydrogen</p>
-                  </div>
-                )}
+              {/* Real Interactive / Video Campaign Player Container */}
+              <div className="space-y-3">
+                <RewardMediaPlayer
+                  title={displayPromo?.title || 'Zulora AI Pro Ultra'}
+                  description={displayPromo?.description || 'Earn 10 points per ad. 200 points automatically unlocks 1 Month Free Pro!'}
+                  mediaUrl={(displayPromo as any)?.videoUrl || displayPromo?.imageUrl || ''}
+                  durationSeconds={AD_DURATION_SECONDS}
+                  secondsLeft={adSecondsLeft}
+                />
 
-                <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="flex items-center justify-between gap-2 px-1">
                   <div className="text-left min-w-0 flex-1">
                     <p className="text-sm font-bold text-white truncate">
                       {displayPromo?.title || 'Zulora AI Pro Ultra'}

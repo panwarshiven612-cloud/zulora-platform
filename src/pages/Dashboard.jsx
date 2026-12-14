@@ -136,7 +136,9 @@ export const Dashboard = ({
   useEffect(() => {
     const switchToChat = () => {
       setActiveTab('chat');
-      if (onNavigate) onNavigate('/dashboard');
+      if (onNavigate && typeof window !== 'undefined' && !['/dashboard', '/chat'].includes(window.location.pathname)) {
+        onNavigate('/dashboard');
+      }
     };
     window.addEventListener('zulora-insert-studio-image', switchToChat);
     return () => window.removeEventListener('zulora-insert-studio-image', switchToChat);

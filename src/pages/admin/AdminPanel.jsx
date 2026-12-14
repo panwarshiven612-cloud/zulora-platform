@@ -34,6 +34,8 @@ import {
 } from 'firebase/firestore';
 import { db } from '../../services/firebase';
 import { useAuth } from '../../context/AuthContext';
+import ZuloraLogo from '../../components/ZuloraLogo';
+import { normalizeFeedbackTopicKey } from '../../components/FeedbackAssistantDrawer';
 import { 
   getAllCustomAds, updateAdCampaign, createAdCampaign, deleteAdCampaign, 
   subscribeAdAnalytics, adjustUserWallet, getUserWallet
@@ -49,6 +51,7 @@ const TABS = [
   { id: 'content',   label: 'Feature Matrix',              icon: Package },
   { id: 'ads',       label: 'Ad & Campaign Manager',       icon: Megaphone },
   { id: 'apikeys',   label: 'API Gateway & Keys',          icon: KeyRound },
+  { id: 'feedback',  label: 'User Feedback & Issues',      icon: MessageSquare },
 ];
 
 const Card = ({ children, className = '' }) => (
@@ -1971,6 +1974,257 @@ function ApiGatewayTelemetryTab() {
   );
 }
 
+// ─── 8. USER FEEDBACK ANALYTICS & FREQUENCY TAB ─────────────────────────────
+function FeedbackAnalyticsTab() {
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [searchText, setSearchText] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+
+  const loadFeedback = useCallback(async () => {
+    setLoading(true);
+    let remote = [];
+    try {
+      const snap = await getDocs(query(collection(db, 'feedback_submissions'), orderBy('createdAt', 'desc'), limit(250)));
+      remote = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    } catch {
+      remote = [];
+    }
+    let local = [];
+    try {
+      const parsed = JSON.parse(localStorage.getItem('zulora_feedback_submissions_local') || '[]');
+      if (Array.isArray(parsed)) local = parsed;
+    } catch { /* ignore */ }
+    const seen = new Set(remote.map(i => `${i.userEmail}-${i.createdAt}`));
+    const merged = [...remote, ...local.filter(i => !seen.has(`${i.userEmail}-${i.createdAt}`))]
+      .map(i => {
+        const createdAt = Number(i.createdAt) || Date.now();
+        const dateKey = String(i.dateKey || new Date(createdAt).toISOString().slice(0, 10));
+        const category = String(i.category || 'General');
+        const message = String(i.message || '').trim();
+        const topicKey = String(i.topicKey || normalizeFeedbackTopicKey(message, category));
+        return {
+          id: String(i.id || `${createdAt}`),
+          userEmail: String(i.userEmail || 'guest@zulora.in'),
+          category,
+          message,
+          topicKey,
+          dateKey,
+          createdAt,
+          status: String(i.status || 'open'),
+          tier: String(i.tier || 'free'),
+        };
+      })
+      .sort((a, b) => b.createdAt - a.createdAt);
+    setItems(merged);
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    loadFeedback();
+  }, [loadFeedback]);
+
+  const todayKey = new Date().toISOString().slice(0, 10);
+
+  const analytics = useMemo(() => {
+    const topicTotals = new Map();
+    const topicDaily = new Map();
+    const topicDates = new Map();
+    const topicSample = new Map();
+    const uniqueGmails = new Set();
+    let todayCount = 0;
+
+    items.forEach(item => {
+      uniqueGmails.add(item.userEmail.toLowerCase());
+      if (item.dateKey === todayKey) todayCount += 1;
+
+      topicTotals.set(item.topicKey, (topicTotals.get(item.topicKey) || 0) + 1);
+
+      const dayKey = `${item.topicKey}__${item.dateKey}`;
+      topicDaily.set(dayKey, (topicDaily.get(dayKey) || 0) + 1);
+
+      if (!topicDates.has(item.topicKey)) topicDates.set(item.topicKey, new Set());
+      topicDates.get(item.topicKey).add(item.dateKey);
+
+      if (!topicSample.has(item.topicKey)) topicSample.set(item.topicKey, item);
+    });
+
+    const groupedTopics = Array.from(topicTotals.entries())
+      .map(([topicKey, totalCount]) => {
+        const sample = topicSample.get(topicKey);
+        const activeDays = Math.max(1, topicDates.get(topicKey)?.size || 1);
+        const todayTopicCount = topicDaily.get(`${topicKey}__${todayKey}`) || 0;
+        return {
+          topicKey,
+          category: sample?.category || 'General',
+          sampleMessage: sample?.message || '',
+          totalCount,
+          todayCount: todayTopicCount,
+          perDayAvg: (totalCount / activeDays).toFixed(1),
+        };
+      })
+      .sort((a, b) => b.totalCount - a.totalCount);
+
+    return {
+      total: items.length,
+      uniqueUsers: uniqueGmails.size,
+      todayCount,
+      topIssue: groupedTopics[0] || null,
+      topicTotals,
+      topicDaily,
+      groupedTopics,
+    };
+  }, [items, todayKey]);
+
+  const filteredItems = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return items.filter(item => {
+      if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
+      if (!q) return true;
+      return `${item.userEmail} ${item.category} ${item.message}`.toLowerCase().includes(q);
+    });
+  }, [items, searchText, categoryFilter]);
+
+  const toggleStatus = async item => {
+    const nextStatus = item.status === 'resolved' ? 'open' : 'resolved';
+    setItems(prev => prev.map(row => (row.id === item.id ? { ...row, status: nextStatus } : row)));
+    try {
+      await updateDoc(doc(db, 'feedback_submissions', item.id), { status: nextStatus });
+    } catch { /* ignore local-only entries */ }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard icon={MessageSquare} label="Total Feedback Reports" value={analytics.total} sub="All user submissions" color="sky" />
+        <StatCard icon={Users} label="Unique Gmail Reporters" value={analytics.uniqueUsers} sub="Distinct email accounts" color="purple" />
+        <StatCard icon={Clock} label="Submitted Today" value={analytics.todayCount} sub={`Date: ${todayKey}`} color="green" />
+        <StatCard
+          icon={AlertTriangle}
+          label="Top Repeated Feedback"
+          value={analytics.topIssue ? `${analytics.topIssue.totalCount}x` : '0x'}
+          sub={analytics.topIssue ? `${analytics.topIssue.category}` : 'No repeats yet'}
+          color="amber"
+        />
+      </div>
+
+      {/* Grouped Same/Similar Feedback Summary */}
+      <Card>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">Repeated Feedback &amp; Daily Frequency</h3>
+            <p className="text-xs text-slate-500">Grouped across all users showing total repeat count and daily submission rate</p>
+          </div>
+          <button
+            type="button"
+            onClick={loadFeedback}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+          </button>
+        </div>
+        {analytics.groupedTopics.length === 0 ? (
+          <p className="text-xs text-slate-500 py-4 text-center">No feedback reports recorded yet.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800">
+                  <th className="py-2 pr-4 font-semibold">Category</th>
+                  <th className="py-2 pr-4 font-semibold">Representative Feedback</th>
+                  <th className="py-2 pr-4 font-semibold">Total Same-Topic Count</th>
+                  <th className="py-2 pr-4 font-semibold">Today</th>
+                  <th className="py-2 font-semibold">Daily Frequency</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                {analytics.groupedTopics.slice(0, 12).map(group => (
+                  <tr key={group.topicKey}>
+                    <td className="py-2.5 pr-4"><Pill label={group.category} color="sky" /></td>
+                    <td className="py-2.5 pr-4 max-w-md truncate font-medium text-slate-800 dark:text-slate-200">{group.sampleMessage}</td>
+                    <td className="py-2.5 pr-4 font-bold text-slate-900 dark:text-white">{group.totalCount} times</td>
+                    <td className="py-2.5 pr-4 font-semibold text-emerald-600 dark:text-emerald-400">{group.todayCount}/day</td>
+                    <td className="py-2.5 text-slate-600 dark:text-slate-300">{group.perDayAvg} / day avg</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      {/* Per-Submission User Table */}
+      <Card>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">All User Feedback Entries (Gmail, Date, Repeat Count)</h3>
+          <div className="flex flex-wrap gap-2">
+            <select
+              value={categoryFilter}
+              onChange={e => setCategoryFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold dark:border-slate-700 dark:bg-slate-950"
+            >
+              <option value="all">All Categories</option>
+              {['Bug / Glitch', 'UI / Design', 'AI Response Quality', 'Speed / Performance', 'Feature Request', 'What I Dislike'].map(c => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+            <input
+              value={searchText}
+              onChange={e => setSearchText(e.target.value)}
+              placeholder="Search Gmail or feedback..."
+              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-sky-400 dark:border-slate-700 dark:bg-slate-950"
+            />
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800">
+                <th className="py-2 pr-4 font-semibold">Gmail ID</th>
+                <th className="py-2 pr-4 font-semibold">Date &amp; Time</th>
+                <th className="py-2 pr-4 font-semibold">Category</th>
+                <th className="py-2 pr-4 font-semibold">Feedback / Issue</th>
+                <th className="py-2 pr-4 font-semibold">Total Same</th>
+                <th className="py-2 pr-4 font-semibold">Same-Day Rate</th>
+                <th className="py-2 font-semibold">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+              {filteredItems.map(item => {
+                const totalSame = analytics.topicTotals.get(item.topicKey) || 1;
+                const sameDay = analytics.topicDaily.get(`${item.topicKey}__${item.dateKey}`) || 1;
+                return (
+                  <tr key={item.id}>
+                    <td className="py-2.5 pr-4 font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-300">{item.userEmail}</td>
+                    <td className="py-2.5 pr-4 whitespace-nowrap text-slate-500">{new Date(item.createdAt).toLocaleString()}</td>
+                    <td className="py-2.5 pr-4"><Pill label={item.category} color={item.category === 'What I Dislike' || item.category === 'Bug / Glitch' ? 'red' : 'sky'} /></td>
+                    <td className="py-2.5 pr-4 max-w-sm text-slate-800 dark:text-slate-200">{item.message}</td>
+                    <td className="py-2.5 pr-4 font-bold">{totalSame}x</td>
+                    <td className="py-2.5 pr-4 font-semibold text-amber-600 dark:text-amber-400">{sameDay} on {item.dateKey}</td>
+                    <td className="py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleStatus(item)}
+                        className={`rounded-lg px-2.5 py-1 text-[10px] font-bold ${
+                          item.status === 'resolved'
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                        }`}
+                      >
+                        {item.status === 'resolved' ? 'Resolved' : 'Open'}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
 // ─── MAIN ADMIN PANEL COMPONENT ──────────────────────────────────────────────
 export default function AdminPanel() {
   const { currentUser, logout } = useAuth();
@@ -2023,9 +2277,7 @@ export default function AdminPanel() {
       {/* Top Bar */}
       <header className="h-16 border-b border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between sticky top-0 z-40">
         <div className="flex items-center gap-3">
-          <span className="w-8 h-8 rounded-xl bg-gradient-to-tr from-sky-500 to-indigo-600 flex items-center justify-center text-white font-black text-sm shadow-sm">
-            Z
-          </span>
+          <ZuloraLogo className="w-8 h-8 rounded-xl shadow-sm" />
           <div>
             <h1 className="text-sm font-bold leading-none flex items-center gap-1.5">
               Zulora AI <Shield className="w-3.5 h-3.5 text-amber-500" />
@@ -2079,6 +2331,7 @@ export default function AdminPanel() {
         {activeTab === 'content' && <ContentControl />}
         {activeTab === 'ads' && <AdCampaignManagerTab />}
         {activeTab === 'apikeys' && <ApiGatewayTelemetryTab />}
+        {activeTab === 'feedback' && <FeedbackAnalyticsTab />}
       </div>
     </div>
   );

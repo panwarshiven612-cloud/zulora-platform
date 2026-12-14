@@ -2,6 +2,34 @@ import React, { useEffect, useState } from 'react';
 import { Brain, Check, Cloud, LoaderCircle, Save, Sparkles } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { firestoreService } from '../services/firestoreService';
+import { invalidatePersonalMemoryCache } from '../lib/ai/memory';
+
+const BEHAVIOR_PRESETS = [
+  {
+    id: 'engineer',
+    label: 'Principal Engineer',
+    talkStyle: 'Direct, high-signal, zero fluff, architectural and code-first.',
+    customInstructions: 'Deliver complete production-grade implementations with clean edge-case handling, type safety, and concise reasoning.',
+  },
+  {
+    id: 'concise',
+    label: 'Executive Brief',
+    talkStyle: 'Crisp executive summaries with bullet takeaways and comparison tables.',
+    customInstructions: 'Lead with the bottom-line answer in 2 sentences, followed by structured actionable bullet points.',
+  },
+  {
+    id: 'hinglish',
+    label: 'Friendly Hinglish',
+    talkStyle: 'Warm, conversational Hindi + English (Hinglish) mix that stays crystal clear.',
+    customInstructions: 'Explain technical concepts naturally in easy Hinglish while keeping code/identifiers in clean English.',
+  },
+  {
+    id: 'tutor',
+    label: 'Step-by-Step Tutor',
+    talkStyle: 'Patient, structured, encouraging, with relatable real-world examples.',
+    customInstructions: 'Break down complex ideas step-by-step and check understanding with practical mini-exercises.',
+  },
+];
 
 const EMPTY_BRAIN = { talkStyle: '', customInstructions: '', domainContext: '' };
 
@@ -67,6 +95,7 @@ export default function AiBrain() {
     setError('');
     try {
       const result = await firestoreService.saveAiBrain(currentUser.uid, brain);
+      invalidatePersonalMemoryCache(currentUser.uid);
       setBrain({ ...EMPTY_BRAIN, ...result.brain });
       setStatus(result.synced
         ? 'Your Brain is saved and will guide future chats.'
@@ -105,6 +134,30 @@ export default function AiBrain() {
             </div>
           ) : (
             <div className="space-y-6">
+              <div>
+                <p className="mb-2 text-xs font-bold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+                  Quick Behavior Training Presets (One-Click Apply)
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {BEHAVIOR_PRESETS.map(preset => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setBrain(prev => ({
+                          ...prev,
+                          talkStyle: preset.talkStyle,
+                          customInstructions: preset.customInstructions,
+                        }));
+                        setStatus(`Loaded "${preset.label}" behavior preset — click Save preferences to apply across chats.`);
+                      }}
+                      className="rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-1.5 text-xs font-semibold text-sky-700 transition hover:bg-sky-100 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-300"
+                    >
+                      + {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               {fields.map(field => (
                 <div key={field.name}>
                   <label htmlFor={field.name} className="mb-1.5 block text-sm font-bold text-slate-800 dark:text-slate-200">

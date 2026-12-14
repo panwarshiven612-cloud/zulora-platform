@@ -3,19 +3,16 @@ import {
   Sparkles, MessageSquare, Image as ImageIcon, Film,
   Sun, Moon, LogOut, ChevronDown, Menu, Zap, BarChart3,
   User, Crown, Settings, Clock, Shield,
-  Code2, Plus, Radio, Mic, FolderOpen, FolderKanban, Layers, Loader2, CheckCircle2
+  Code2, Plus, Radio, Mic, FolderOpen, MessageSquarePlus
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { backgroundTaskManager } from '../services/backgroundTaskManager';
-import NotificationCenter from './NotificationCenter';
+import FeedbackAssistantDrawer from './FeedbackAssistantDrawer';
 
 const LOGO_URL = '/assets/zulora-logo.png';
 const ADMIN_EMAILS = ['panwarshiven612@gmail.com', 'zulora.help@gmail.com'];
 
 const TAB_CONFIG = [
   { id: 'chat',      label: 'AI Chat',       icon: MessageSquare, description: 'Multi-model chat' },
-  { id: 'projects',  label: 'Projects',      icon: FolderKanban,  description: 'Saved apps, games & workspaces' },
-  { id: 'artifacts', label: 'Artifacts',     icon: Layers,        description: 'PDFs, decks, charts & media' },
   { id: 'image',     label: 'Image Studio',  icon: ImageIcon,     description: 'AI image generation' },
   { id: 'video',     label: 'Video Studio',  icon: Film,          description: 'AI video synthesis' },
   { id: 'studio',    label: 'Code Editor',   icon: Code2,         description: 'AI website builder' },
@@ -30,18 +27,8 @@ const Navbar = ({ activeTab, setActiveTab, onOpenMobileSidebar, onOpenSettings, 
   const isAdmin = Boolean(currentUser?.email && ADMIN_EMAILS.includes(currentUser.email));
 
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
-  const [bgTasks, setBgTasks] = useState(() => backgroundTaskManager.getTasks());
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const profileRef = useRef(null);
-
-  useEffect(() => {
-    const unsubscribe = backgroundTaskManager.subscribe(tasks => {
-      setBgTasks(Array.isArray(tasks) ? [...tasks] : []);
-    });
-    return () => unsubscribe();
-  }, []);
-
-  const runningTasks = bgTasks.filter(t => t.status === 'running');
-  const recentCompletedTasks = bgTasks.filter(t => t.status === 'completed' && Date.now() - (t.completedAt || 0) < 30_000);
 
   useEffect(() => {
     const handler = (e) => {
@@ -137,28 +124,17 @@ const Navbar = ({ activeTab, setActiveTab, onOpenMobileSidebar, onOpenSettings, 
 
           
 
-          {/* Background Task Live Status Pill */}
-          {runningTasks.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => setActiveTab?.('chat')}
-              title={runningTasks.map(t => t.label).join(', ')}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-sky-600 dark:text-sky-300 bg-sky-50/90 dark:bg-sky-950/60 border border-sky-200/80 dark:border-sky-800/60 shadow-xs"
-            >
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-500" />
-              <span className="hidden md:inline">{runningTasks.length} running</span>
-            </button>
-          ) : recentCompletedTasks.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setActiveTab?.('chat')}
-              title={`${recentCompletedTasks[0].label} completed`}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-emerald-600 dark:text-emerald-300 bg-emerald-50/90 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800/60 shadow-xs animate-fade-slide"
-            >
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-              <span className="hidden md:inline">Task ready</span>
-            </button>
-          )}
+          {/* Feedback / Help Assistant */}
+          <button
+            type="button"
+            onClick={() => setFeedbackOpen(true)}
+            title="Zulora Feedback & Help Assistant"
+            aria-label="Open Feedback & Help Assistant"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200/60 dark:border-slate-700/50 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-sky-400/60 hover:text-sky-600 dark:hover:text-sky-400 glass-pearl dark:glass-dark transition-all"
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5 text-sky-500" />
+            <span className="hidden lg:inline">Feedback</span>
+          </button>
 
           {/* Usage */}
           {!guestMode && <button
@@ -182,9 +158,6 @@ const Navbar = ({ activeTab, setActiveTab, onOpenMobileSidebar, onOpenSettings, 
               <Crown className="w-3 h-3" /> {tierLabel}
             </div>
           ))}
-
-          {/* Categorized Notification Center */}
-          <NotificationCenter onNavigateTab={setActiveTab} />
 
           {/* Theme Toggle */}
           <button
@@ -262,6 +235,7 @@ const Navbar = ({ activeTab, setActiveTab, onOpenMobileSidebar, onOpenSettings, 
           </div>
         </div>
       </div>
+      <FeedbackAssistantDrawer open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
     </header>
   );
 };

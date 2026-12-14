@@ -12,7 +12,7 @@ import {
   X,
   FileText,
   AlarmClock,
-  Plug
+  Cloud
 } from 'lucide-react';
 import ModelSelector from './ModelSelector';
 import EffortSelector, { type EffortLevel, DEFAULT_EFFORT, EFFORT_STORAGE_KEY } from './EffortSelector';
@@ -46,7 +46,7 @@ export interface ChatInputProps {
   mediaAnalysisStatus?: string;
   enableWebSearch?: boolean;
   onToggleWebSearch?: () => void;
-  onOpenConnectors?: () => void;
+  onOpenDrive?: () => void;
   isGenerating?: boolean;
   onStopGeneration?: () => void;
   showMoreTools?: boolean;
@@ -89,7 +89,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   mediaAnalysisStatus = '',
   enableWebSearch = false,
   onToggleWebSearch,
-  onOpenConnectors,
+  onOpenDrive,
   isGenerating = false,
   onStopGeneration,
   effortLevel = DEFAULT_EFFORT,
@@ -360,16 +360,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             </button>
           )}
 
-          {/* 3. Connectors */}
-          {onOpenConnectors && (
+          {/* 3. Unified Zulora Drive */}
+          {onOpenDrive && (
             <button
               type="button"
-              onClick={onOpenConnectors}
-              title="Connectors & Custom MCP Tools"
-              aria-label="Open Connectors"
-              className="h-8 w-8 sm:h-8.5 sm:w-8.5 shrink-0 flex items-center justify-center rounded-xl border border-slate-200/80 dark:border-slate-700/60 text-slate-500 dark:text-slate-400 hover:bg-slate-100 hover:text-sky-600 dark:hover:bg-slate-800/60 transition-all touch-manipulation"
+              onClick={onOpenDrive}
+              title="Zulora Drive — Import or Sync Files"
+              aria-label="Open Zulora Drive"
+              className="h-8 w-8 sm:h-8.5 sm:w-8.5 shrink-0 flex items-center justify-center rounded-xl border border-slate-200/80 dark:border-slate-700/60 text-slate-500 dark:text-slate-400 hover:bg-sky-50 hover:text-sky-600 hover:border-sky-300 dark:hover:bg-slate-800/60 transition-all touch-manipulation"
             >
-              <Plug className="h-4 w-4" />
+              <Cloud className="h-4 w-4" />
             </button>
           )}
 

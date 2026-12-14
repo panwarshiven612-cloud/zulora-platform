@@ -98,8 +98,8 @@ export const ImageGenerator = () => {
   useEffect(() => {
     loadGallery();
     const onUpdated = () => { loadGallery(); };
-    if (typeof window !== 'undefined') window.addEventListener('zulora-toast', onUpdated);
-    return () => { if (typeof window !== 'undefined') window.removeEventListener('zulora-toast', onUpdated); };
+    if (typeof window !== 'undefined') window.addEventListener('zulora-image-gallery-updated', onUpdated);
+    return () => { if (typeof window !== 'undefined') window.removeEventListener('zulora-image-gallery-updated', onUpdated); };
   }, [currentUser?.uid]);
 
   const handleGenerate = async () => {
@@ -163,7 +163,7 @@ export const ImageGenerator = () => {
           setAssetNotice(`${editFallbackNote}Saved to Zulora AI gallery. Drive sync failed: ${error.message}`);
         }
       } else {
-        setAssetNotice(`${editFallbackNote}Saved to Zulora AI gallery. Connect Zulora Drive in Connectors to sync generated media there automatically.`);
+        setAssetNotice(`${editFallbackNote}Saved to Zulora AI gallery. Connect Zulora Drive to sync generated media automatically.`);
       }
     } catch (err) {
       console.error('Image generation error:', err);
@@ -464,6 +464,7 @@ export const ImageGenerator = () => {
                   {/* Floating Action Overlay */}
                   <div className="absolute inset-0 bg-slate-950/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2 p-3">
                     <button
+                      type="button"
                       onClick={() => setLightboxImage(item)}
                       className="p-2 rounded-xl bg-white/20 hover:bg-white/30 text-white backdrop-blur-md"
                       title="Enlarge"
@@ -471,6 +472,7 @@ export const ImageGenerator = () => {
                       <Maximize2 className="w-4 h-4" />
                     </button>
                     <button
+                      type="button"
                       onClick={() => handleDownload(item.url, `zulora_${item.id}`)}
                       className="p-2 rounded-xl bg-white/20 hover:bg-white/30 text-white backdrop-blur-md"
                       title="Download image"
@@ -478,6 +480,7 @@ export const ImageGenerator = () => {
                       <Download className="w-4 h-4" />
                     </button>
                     <button
+                      type="button"
                       onClick={() => handleSendToChat(item)}
                       className="p-2 rounded-xl bg-sky-500/80 hover:bg-sky-500 text-white backdrop-blur-md"
                       title="Use in Chat"
@@ -485,6 +488,7 @@ export const ImageGenerator = () => {
                       <MessageSquare className="w-4 h-4" />
                     </button>
                     <button
+                      type="button"
                       onClick={() => handleCopyPrompt(item.prompt, item.id)}
                       className="p-2 rounded-xl bg-white/20 hover:bg-white/30 text-white backdrop-blur-md"
                       title="Copy prompt"

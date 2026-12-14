@@ -41,7 +41,7 @@ export default function FileDownloadCard({ artifact }: FileDownloadCardProps) {
         detail: { title: 'Saved to Zulora Drive', message: `${artifact.filename} uploaded to drive.zulora.in`, category: 'pdf' }
       }));
     } catch (err: any) {
-      setDriveErr(err?.message || 'Connect Zulora Drive in Connectors to save.');
+      setDriveErr(err?.message || 'Connect Zulora Drive to save files.');
     } finally {
       setSavingDrive(false);
     }

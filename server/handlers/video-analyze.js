@@ -53,13 +53,13 @@ async function resolveUserPlanTier(uid) {
 }
 
 async function runGeminiMultimodalPass(parts, systemPrompt, userPrompt) {
-  const candidates = apiKeyPool.candidates('gemini', { includeCooling: true }).slice(0, 3);
-  for (const targetModel of ['gemini-3.8-flash', 'gemini-3.6-flash']) {
+  const candidates = apiKeyPool.candidates('gemini', { includeCooling: true }).slice(0, 4);
+  for (const targetModel of ['gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']) {
     for (const { key, index } of candidates) {
       try {
         const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent?key=${key}`, {
           method: 'POST',
-          signal: AbortSignal.timeout(22_000),
+          signal: AbortSignal.timeout(18_000),
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             system_instruction: { parts: [{ text: systemPrompt }] },
@@ -300,12 +300,24 @@ export default async function handler(req, res) {
         `${Math.max(1, Math.round(metadata.duration))} seconds: [{"title":"Peak Moment","startSec":0,"endSec":6,"score":94,"reason":"Why this segment stands out"}].`
     ].join('\n\n');
 
-    // Consolidated fast multimodal pass (prevents double-roundtrip >65s timeout on 50-60s clips)
-    const rawAnalysis = await runGeminiMultimodalPass(
-      [...visualParts.slice(0, 3), ...motionParts],
-      'You are Zulora Video Analyst. Analyze the timestamped contact sheets and keyframes strictly based on visible visual evidence and the transcript. Build a clear MM:SS chronological timeline covering scene, people, actions, text, and motion deltas, identify the strongest highlight clips with exact timestamps, and never invent unseen details.',
-      consolidatedPrompt
-    );
+    // Consolidated fast multimodal pass with live SSE heartbeat so clients never stall
+    let heartbeatTick = 76;
+    const heartbeatTimer = wantsSse
+      ? setInterval(() => {
+          heartbeatTick = Math.min(94, heartbeatTick + 3);
+          emitProgress('Inspecting timestamped frame grid & scene shifts...', heartbeatTick);
+        }, 3_500)
+      : null;
+    let rawAnalysis = '';
+    try {
+      rawAnalysis = await runGeminiMultimodalPass(
+        [...visualParts.slice(0, 3), ...motionParts],
+        'You are Zulora Video Analyst. Analyze the timestamped contact sheets and keyframes strictly based on visible visual evidence and the transcript. Build a clear MM:SS chronological timeline covering scene, people, actions, text, and motion deltas, identify the strongest highlight clips with exact timestamps, and never invent unseen details.',
+        consolidatedPrompt
+      );
+    } finally {
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
+    }
 
     if (!rawAnalysis) {
       throw Object.assign(new Error('Could not complete visual analysis for this clip right now. Please try again.'), { status: 502 });

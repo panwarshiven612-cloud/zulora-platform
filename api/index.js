@@ -1,8 +1,5 @@
 import aiHandler from '../server/handlers/ai.js';
 import apiKeysHandler from '../server/handlers/api-keys.js';
-import connectorModelHandler from '../server/handlers/connector-model.js';
-import googleConnectorHandler from '../server/handlers/google-connector.js';
-import googleOAuthHandler from '../server/handlers/google-oauth.js';
 import limitsHandler from '../server/handlers/limits.js';
 import mediaDownloadHandler from '../server/handlers/media-download.js';
 import notificationsSendHandler from '../server/handlers/notifications-send.js';
@@ -32,14 +29,6 @@ const ROUTES = Object.freeze({
   chat: aiHandler,
   search: searchHandler,
   'swarm/execute': swarmExecuteHandler,
-  'connector-model': connectorModelHandler,
-  'google-connector': googleConnectorHandler,
-  'google-oauth': googleOAuthHandler,
-  'google/calendar': googleConnectorHandler,
-  'google/drive': googleConnectorHandler,
-  'google/gmail': googleConnectorHandler,
-  'google/sheets': googleConnectorHandler,
-  'google/workspace': googleConnectorHandler,
   limits: limitsHandler,
   'media/download': mediaDownloadHandler,
   'media-download': mediaDownloadHandler,

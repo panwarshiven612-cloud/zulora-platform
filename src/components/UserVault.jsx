@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Check, Code2, Database, LoaderCircle, Search, Save } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { firestoreService } from '../services/firestoreService';
+import { invalidatePersonalMemoryCache } from '../lib/ai/memory';
 
 const EMPTY_VAULT = { preferences: '', customInstructions: '', keyFacts: '' };
 
@@ -41,6 +42,7 @@ export default function UserVault() {
     setSaveState('');
     try {
       const result = await firestoreService.saveVault(currentUser.uid, vault);
+      invalidatePersonalMemoryCache(currentUser.uid);
       setVault({ ...EMPTY_VAULT, ...result.vault });
       setHistory(await firestoreService.getUserHistory(currentUser.uid, 12));
       setSaveState(result.synced ? 'Synced to your private Firestore Vault and this browser.' : 'Saved on this browser. Firestore will sync when available.');

@@ -246,7 +246,7 @@ export const AuthProvider = ({ children }) => {
         }
         authStateEventSeen = true;
         authStateUser = user || null;
-        if (bootstrapFinished) setLoading(true);
+        if (bootstrapFinished && !latestUid && !user) setLoading(true);
         await applyUser(user);
       } catch (error) {
         console.error('Could not apply the Firebase auth state:', error);

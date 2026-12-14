@@ -53,6 +53,9 @@ import {
   Play,
   Bell,
   FileText,
+  Cloud,
+  Zap,
+  Crown,
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { doc, setDoc } from 'firebase/firestore';
@@ -94,9 +97,11 @@ import { formatZuloraModelDisplay } from '../lib/ai/models';
 import { WeatherSummaryCard, ProductShowcaseGrid, StructuredCalloutCard, BentoGridCards } from './chat/RichAnswerBlocks';
 import VideoHighlightClipper from './video/VideoHighlightClipper';
 import RemindersDrawer from './chat/RemindersDrawer';
-import ConnectorsModal from './ConnectorsModal';
+import ZuloraDriveModal from './drive/ZuloraDriveModal';
 import ZuloraLogo from './ZuloraLogo';
-import { buildCustomConnectorsPrompt } from '../services/customConnectors';
+import { driveAuth } from '../config/firebaseDrive';
+import { uploadGeneratedAssetToDrive, zuloraDriveService } from '../services/zuloraDriveService';
+import { requestLimits } from '../services/generationApi';
 
 /* ============================================================
    CONSTANTS
@@ -531,7 +536,7 @@ MarkdownContent.displayName = 'MarkdownContent';
 const TypingIndicator = () => (
   <div className="flex items-start gap-3 animate-fade-slide">
     <div className="flex-shrink-0 w-8 h-8 rounded-xl overflow-hidden ring-2 ring-sky-500/30">
-      <ZuloraLogo className="w-8 h-8 rounded-xl" />
+      <ZuloraLogo variant="star" className="w-8 h-8 rounded-xl" />
     </div>
     <div className="glass-pearl dark:glass-dark rounded-2xl rounded-tl-sm px-4 py-3 flex items-center gap-2 border border-white/60 dark:border-slate-700/60">
       <span className="text-xs text-slate-500 dark:text-slate-400 mr-1">Thinking</span>
@@ -566,7 +571,7 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
             <User className="w-4 h-4 text-white" />
           </div>
         ) : (
-          <ZuloraLogo className="w-8 h-8 rounded-xl" />
+          <ZuloraLogo variant="star" className="w-8 h-8 rounded-xl" />
         )}
       </div>
 
@@ -577,11 +582,7 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
           <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">
             {isUser ? 'You' : 'Zulora AI'}
           </span>
-          {message.connectorBadge && !isUser ? (
-            <span className="text-[10px] px-1.5 py-0.5 rounded-full font-medium border bg-sky-100 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200/60 dark:border-sky-800/40">
-              {message.connectorBadge}
-            </span>
-          ) : message.model && !isUser && (
+          {message.model && !isUser && (
             <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium border ${getZuloraEngineLabel(message.model, message.provider, message.effortLevel).startsWith('Zulora Turbo LPU')
               ? 'bg-orange-100 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300 border-orange-200/60 dark:border-orange-800/40'
               : 'bg-sky-100 dark:bg-sky-950/40 text-sky-600 dark:text-sky-400 border-sky-200/50 dark:border-sky-800/40'}`}>
@@ -663,14 +664,6 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
                   images={message.images}
                 />
               )}
-              {message.emailDispatch?.success && <div role="status" className="mt-3 flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-emerald-900 shadow-sm dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-emerald-100">
-                <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full bg-emerald-600 text-white"><Check className="h-3.5 w-3.5" /></span>
-                <span className="min-w-0"><span className="block text-xs font-bold">Email dispatched successfully</span><span className="mt-0.5 block break-all text-[11px]">To: {message.emailDispatch.to}</span>{message.emailDispatch.subject && <span className="mt-0.5 block text-[11px] text-emerald-800/80 dark:text-emerald-200/80">Subject: {message.emailDispatch.subject}</span>}</span>
-              </div>}
-              {message.connectorSuccess && !message.emailDispatch?.success && <div role="status" className="mt-3 flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-emerald-900 shadow-sm dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-emerald-100">
-                <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-emerald-600 text-white"><Check className="h-3.5 w-3.5" /></span>
-                <span className="text-xs font-bold">{String(message.connectorProvider || 'Workspace').replace(/^./, letter => letter.toUpperCase())} action completed successfully</span>
-              </div>}
               {message.swarmRun && onOpenSwarmSandbox && (
                 <div className="mt-3">
                   <button
@@ -712,6 +705,22 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
                       <ExternalLink className="w-3.5 h-3.5" />
                       Open Full Screen
                     </a>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          if (!driveAuth.currentUser) await zuloraDriveService.connect();
+                          await uploadGeneratedAssetToDrive({ type: 'video', url: message.generatedVideoUrl, fileName: `zulora-video-${Date.now()}.mp4`, folderPath: 'Zulora Videos' });
+                          window.dispatchEvent(new CustomEvent('zulora-toast', { detail: { title: 'Saved to Zulora Drive', message: 'Video uploaded to your drive.zulora.in workspace.' } }));
+                        } catch (err) {
+                          window.dispatchEvent(new CustomEvent('zulora-toast', { detail: { title: 'Zulora Drive', message: err?.message || 'Could not upload video to Drive.' } }));
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/80 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 text-xs font-semibold hover:bg-sky-100 shadow-xs transition"
+                    >
+                      <Cloud className="w-3.5 h-3.5" />
+                      Save to Drive
+                    </button>
                   </div>
                   {Array.isArray(message.videoStoryboard?.scenes) && message.videoStoryboard.scenes.length > 0 && <details className="rounded-lg border border-slate-200/80 px-3 py-2 text-xs dark:border-slate-700/70">
                     <summary className="cursor-pointer font-semibold text-slate-600 dark:text-slate-300">Storyboard · {message.videoStoryboard.totalDuration || message.videoStoryboard.scenes.at(-1)?.end || '?'}s</summary>
@@ -721,6 +730,34 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
                       </li>)}
                     </ol>
                   </details>}
+                </div>
+              )}
+              {Array.isArray(message.videoFrames) && message.videoFrames.length > 0 && (
+                <div className="mt-3 rounded-2xl border border-sky-200/80 bg-white/85 p-3 shadow-xs dark:border-slate-700/80 dark:bg-slate-900/75">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-300">
+                      Video Frame Contact Grid ({message.videoFrames.length} thin slices)
+                    </span>
+                    <span className="text-[10px] text-slate-500">Visual Timeline Analyzed</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4 md:grid-cols-6">
+                    {message.videoFrames.slice(0, 12).map((vf, fIdx) => (
+                      <a
+                        key={`${vf.timestamp || fIdx}-${fIdx}`}
+                        href={vf.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="group relative overflow-hidden rounded-lg border border-slate-200/80 bg-slate-950 dark:border-slate-700"
+                      >
+                        <img src={vf.url} alt={`Frame ${vf.timestamp || fIdx}`} className="h-14 w-full object-cover transition group-hover:scale-105" />
+                        {vf.timestamp && (
+                          <span className="absolute bottom-0.5 right-0.5 rounded bg-black/75 px-1 py-0.5 font-mono text-[9px] font-bold text-white">
+                            {vf.timestamp}
+                          </span>
+                        )}
+                      </a>
+                    ))}
+                  </div>
                 </div>
               )}
               {Array.isArray(message.videoHighlights) && message.videoHighlights.length > 0 && (
@@ -758,6 +795,22 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
                       <ExternalLink className="w-3.5 h-3.5" />
                       Open Full Resolution
                     </a>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          if (!driveAuth.currentUser) await zuloraDriveService.connect();
+                          await uploadGeneratedAssetToDrive({ type: 'image', url: message.generatedImageUrl, fileName: `zulora-image-${Date.now()}.png`, folderPath: 'Zulora Images' });
+                          window.dispatchEvent(new CustomEvent('zulora-toast', { detail: { title: 'Saved to Zulora Drive', message: 'Image uploaded to your drive.zulora.in workspace.' } }));
+                        } catch (err) {
+                          window.dispatchEvent(new CustomEvent('zulora-toast', { detail: { title: 'Zulora Drive', message: err?.message || 'Could not upload image to Drive.' } }));
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/80 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 text-xs font-semibold hover:bg-sky-100 shadow-xs transition"
+                    >
+                      <Cloud className="w-3.5 h-3.5" />
+                      Save to Drive
+                    </button>
                   </div>
                 </div>
               )}
@@ -894,12 +947,12 @@ MessageBubble.displayName = 'MessageBubble';
 /* ============================================================
    WELCOME / EMPTY STATE
    ============================================================ */
-const WelcomeScreen = ({ user, onSuggestion }) => (
-  <div className="flex-1 flex flex-col items-center justify-center p-6 md:p-10 space-y-8 animate-scale-in">
+const WelcomeScreen = ({ user, onSuggestion, creditSummary, onOpenUsage, onOpenPricing }) => (
+  <div className="flex-1 flex flex-col items-center justify-center p-6 md:p-10 space-y-7 animate-scale-in">
     {/* Hero */}
     <div className="text-center space-y-3">
       <div className="relative inline-flex">
-        <ZuloraLogo className="w-16 h-16 rounded-2xl shadow-xl ring-2 ring-sky-500/30" />
+        <ZuloraLogo variant="star" className="w-16 h-16 rounded-2xl shadow-xl ring-2 ring-sky-500/30" />
         <div className="absolute -inset-1.5 rounded-2xl bg-sky-500/20 blur-xl -z-10" />
       </div>
       <div className="space-y-1">
@@ -909,6 +962,58 @@ const WelcomeScreen = ({ user, onSuggestion }) => (
         <p className="text-slate-500 dark:text-slate-400 text-sm md:text-base">Ask a question or choose a prompt to get started.</p>
       </div>
     </div>
+
+    {/* Live Real-Time Token / Credit Counter Card */}
+    {creditSummary && (
+      <div className="w-full max-w-4xl rounded-2xl border border-sky-200/80 bg-white/85 p-3.5 shadow-sm backdrop-blur-xl dark:border-slate-800 dark:bg-slate-900/75 sm:px-5 sm:py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-sky-500 to-indigo-600 px-3 py-1 text-[11px] font-bold text-white shadow-xs">
+              <Crown className="h-3 w-3" /> {creditSummary.planLabel} Plan
+            </span>
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+              {creditSummary.subscriptionDaysLeft !== null
+                ? `${creditSummary.subscriptionDaysLeft} day${creditSummary.subscriptionDaysLeft === 1 ? '' : 's'} left`
+                : 'Forever Free Access'}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1 font-bold text-sky-700 dark:text-sky-300">
+              <Zap className="h-3.5 w-3.5 text-sky-500" />
+              {creditSummary.remainingTokens.toLocaleString()} / {creditSummary.tokenLimit.toLocaleString()} tokens left
+            </span>
+            <span className="text-slate-400">·</span>
+            <span className="font-semibold text-slate-600 dark:text-slate-300">
+              {creditSummary.chatRemaining}/{creditSummary.chatLimit} chats left
+            </span>
+            {onOpenUsage && (
+              <button
+                type="button"
+                onClick={onOpenUsage}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:border-sky-300 hover:text-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              >
+                Details
+              </button>
+            )}
+            {creditSummary.tier === 'free' && onOpenPricing && (
+              <button
+                type="button"
+                onClick={onOpenPricing}
+                className="rounded-lg azure-gradient-btn px-2.5 py-1 text-[11px] font-bold text-white shadow-xs"
+              >
+                Upgrade
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-sky-500 via-cyan-400 to-indigo-500 transition-all duration-500"
+            style={{ width: `${Math.max(2, Math.min(100, 100 - creditSummary.usedPercent))}%` }}
+          />
+        </div>
+      </div>
+    )}
 
     {/* Suggestion Cards */}
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 w-full max-w-5xl xl:max-w-6xl 2xl:max-w-7xl mx-auto">
@@ -940,7 +1045,8 @@ const WelcomeScreen = ({ user, onSuggestion }) => (
    MAIN CHAT INTERFACE
    ============================================================ */
 export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpenVoiceAssistant, pendingLibraryAsset, onLibraryAssetConsumed, guestMode = false, onNavigate, onOpenRewards }) => {
-  const { currentUser, userProfile, isPro, setIsUsageModalOpen, setIsPricingModalOpen, checkUsage, recordUsage } = useAuth();
+  const { currentUser, userProfile, isPro, tier, usage, setIsUsageModalOpen, setIsPricingModalOpen, checkUsage, recordUsage } = useAuth();
+  const [liveLimits, setLiveLimits] = useState(null);
 
   const [messages, setMessages] = useState([]);
   const [inputPrompt, setInputPrompt] = useState('');
@@ -971,7 +1077,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   const [swarmState, setSwarmState] = useState(null);
   const [swarmQuota, setSwarmQuota] = useState({ allowed: true, used: 0, limit: 5, remaining: 5, tierLabel: 'Free' });
   const [remindersOpen, setRemindersOpen] = useState(false);
-  const [connectorsOpen, setConnectorsOpen] = useState(false);
+  const [driveOpen, setDriveOpen] = useState(false);
 
   const refreshSwarmQuota = useCallback(async () => {
     const effectiveIsPro = Boolean(isPro || userProfile?.isPro || /pro|ultra/i.test(String(userProfile?.planTier || userProfile?.tier || '')));
@@ -1314,6 +1420,49 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       activeStreamCleanupsRef.current.clear();
     };
   }, []);
+
+  // Real-time credit & token quota refresh
+  const refreshLiveLimits = useCallback(async () => {
+    if (!currentUser?.uid) return;
+    try {
+      const next = await requestLimits(currentUser);
+      if (next) setLiveLimits(next);
+    } catch { /* fallback to context usage */ }
+  }, [currentUser]);
+
+  useEffect(() => {
+    refreshLiveLimits();
+    const timer = window.setInterval(refreshLiveLimits, 25_000);
+    return () => window.clearInterval(timer);
+  }, [refreshLiveLimits]);
+
+  const effectiveTier = String(tier || 'free').toLowerCase();
+  const creditSummary = React.useMemo(() => {
+    const tokenLimit = Number(liveLimits?.tokenLimit) || (effectiveTier === 'ultra' ? 8_000_000 : effectiveTier === 'pro' ? 200_000 : 70_000);
+    const usedTokens = Math.max(0, Number(liveLimits?.usedTokens ?? usage?.tokenUsed) || 0);
+    const remainingTokens = Math.max(0, tokenLimit - usedTokens);
+    const usedPercent = Math.max(0, Math.min(100, Math.floor((usedTokens / Math.max(1, tokenLimit)) * 100)));
+    const chatLimit = Number(liveLimits?.chatLimit) || (effectiveTier === 'ultra' ? 300 : effectiveTier === 'pro' ? 120 : 60);
+    const chatCount = Math.max(0, Number(liveLimits?.chatCount ?? usage?.chatCount) || 0);
+    const chatRemaining = Math.max(0, Number(liveLimits?.chatRemaining ?? (chatLimit - chatCount)));
+    const expiresMs = userProfile?.proExpiresAt ? Date.parse(String(userProfile.proExpiresAt)) : 0;
+    const subscriptionDaysLeft = (effectiveTier === 'pro' || effectiveTier === 'ultra') && Number.isFinite(expiresMs) && expiresMs > Date.now()
+      ? Math.max(1, Math.ceil((expiresMs - Date.now()) / 86_400_000))
+      : null;
+    const planLabel = effectiveTier === 'ultra' ? 'Ultra Pro Max' : effectiveTier === 'pro' ? 'Pro' : 'Free';
+    return {
+      tier: effectiveTier,
+      planLabel,
+      tokenLimit,
+      usedTokens,
+      remainingTokens,
+      usedPercent,
+      chatLimit,
+      chatCount,
+      chatRemaining,
+      subscriptionDaysLeft,
+    };
+  }, [effectiveTier, liveLimits, usage, userProfile?.proExpiresAt]);
 
   // Re-arm active PWA reminders & alarms on login / load
   useEffect(() => {
@@ -1996,10 +2145,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           personalMemoryContext = `==================================================\nPERSONAL BRAIN & ZULORA VAULT CONTEXT\n==================================================\n${memParts.join('\n')}\n==================================================`;
         }
       }
-      let customConnectorsPrompt = '';
-      if (!simpleQuery) {
-        customConnectorsPrompt = await buildCustomConnectorsPrompt(currentUser?.uid).catch(() => '');
-      }
       if (generationController.signal.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
       if (!simpleQuery) pushThinkingStep('Analyzing request...', 'done');
 
@@ -2091,6 +2236,13 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
               title: `Contact Sheet ${idx + 1} (${vRes.metadata?.duration}s · ${vRes.sampledFps}fps)`,
               domain: 'zulora.in'
             }));
+            const thinFrameGrid = (Array.isArray(vRes.frames) ? vRes.frames : [])
+              .slice(0, 12)
+              .map(f => ({
+                url: f.dataUrl || (f.base64 ? `data:${f.mimeType || 'image/jpeg'};base64,${f.base64}` : ''),
+                timestamp: f.timestamp || ''
+              }))
+              .filter(f => Boolean(f.url));
             if (vRes.cacheId && videoAnalysisFile) {
               uploadedVideoFilesRef.current.set(vRes.cacheId, videoAnalysisFile);
             }
@@ -2112,6 +2264,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
               model: 'Zulora 3.8 Flash · Video Analyst',
               provider: 'Zulora Video Analyst',
               images: sheetImages,
+              videoFrames: thinFrameGrid,
               videoCacheId: vRes.cacheId,
               videoContext: videoContextRecord,
               videoHighlights: Array.isArray(vRes.highlights) ? vRes.highlights : [],
@@ -2243,6 +2396,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
             const prevG = JSON.parse(localStorage.getItem(gKey) || '[]');
             const newItem = { id: `img_${Date.now()}`, url: imgUrl, prompt: basePrompt, style: 'Flux Studio', aspectRatio: '1:1', createdAt: Date.now() };
             localStorage.setItem(gKey, JSON.stringify([newItem, ...(Array.isArray(prevG) ? prevG : [])].slice(0, 30)));
+            window.dispatchEvent(new CustomEvent('zulora-image-gallery-updated'));
           } catch { /* ignore */ }
           const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
           setQueryTime(elapsed);
@@ -2256,6 +2410,10 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
             thinkingSteps: shouldShowThinkingBox ? [...thinkingSteps] : undefined
           };
           const finalMessages = [...newMessages.filter(message => message.id !== assistantId), aiMsg];
+          activeRequestsRef.current.delete(assistantId);
+          sendingRef.current = false;
+          setLoading(false);
+          setShowThinking(false);
           logMessage(aiMsg);
           if (isRequestCurrent()) setMessages(previous => [...previous.filter(message => message.id !== assistantId), aiMsg]);
           await recordUsage('image', false, 0);
@@ -2294,6 +2452,9 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         pushThinkingStep('Allocating high-token Zulora build engine (up to 65k tokens)...', 'running');
       }
       let updateCodeTaskProgress = () => {};
+      const telemetryContext = currentUser?.uid
+        ? `[ZULORA LIVE ACCOUNT & CREDITS] Plan: ${creditSummary.planLabel} (${creditSummary.subscriptionDaysLeft !== null ? `${creditSummary.subscriptionDaysLeft} days remaining` : 'Free ₹0/forever'}); Tokens: ${creditSummary.usedTokens.toLocaleString()} used / ${creditSummary.remainingTokens.toLocaleString()} remaining of ${creditSummary.tokenLimit.toLocaleString()} (4h rolling); Chats: ${creditSummary.chatRemaining}/${creditSummary.chatLimit} left; Pricing: Free ₹0, Pro ₹299/month, Ultra Pro Max ₹599/month.`
+        : `[ZULORA PLANS] Free ₹0/month, Pro ₹299/month, Ultra Pro Max ₹599/month.`;
       const generateModelResponse = () => apiRouter.generateChat(
         fullPrompt,
         contextMessages,
@@ -2311,9 +2472,8 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           contextMemory,
           aiBrain,
           userVault,
-          personalMemory: [personalMemoryPrompt, personalMemoryContext, customConnectorsPrompt ? `ACTIVE CUSTOM CONNECTORS:\n${customConnectorsPrompt}` : ''].filter(Boolean).join('\n\n'),
+          personalMemory: [personalMemoryPrompt, personalMemoryContext, telemetryContext].filter(Boolean).join('\n\n'),
           guestMode: Boolean(guestMode && !currentUser?.uid),
-          connectorContext: customConnectorsPrompt,
           attachments: [...attachmentPayloads],
           onProgress: entry => pushThinkingStep(entry.label, entry.status, entry.detail),
           onToken: token => {
@@ -2678,6 +2838,17 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
 
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200/60 bg-white/55 px-3 py-2 dark:border-slate-800/70 dark:bg-slate-950/25 sm:px-5">
         <div className="min-w-0"><p className="truncate text-xs font-bold text-slate-800 dark:text-slate-200">Zulora AI Chat</p><p className="hidden text-[10px] text-slate-400 sm:block">{guestMode ? `${guestUsage.remaining} free demo questions remaining` : 'Live web research, 3D/code synthesis & media studio ready'}</p></div>
+        {!guestMode && (
+          <button
+            type="button"
+            onClick={() => setIsUsageModalOpen(true)}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-sky-200/80 bg-sky-50/80 px-2.5 py-1 text-[10px] font-bold text-sky-700 hover:bg-sky-100 dark:border-sky-800/70 dark:bg-sky-950/40 dark:text-sky-300"
+          >
+            <Zap className="h-3 w-3 text-sky-500" />
+            <span>{creditSummary.remainingTokens.toLocaleString()} tok left</span>
+            <span className="hidden sm:inline text-slate-400">· {creditSummary.planLabel}</span>
+          </button>
+        )}
       </header>
 
       {/* Messages Area */}
@@ -2688,7 +2859,13 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       >
         <div className="w-full max-w-5xl xl:max-w-6xl 2xl:max-w-7xl mx-auto flex-1 flex flex-col space-y-6">
           {messages.length === 0 ? (
-            <WelcomeScreen user={{ displayName: currentUser?.displayName || (guestMode ? 'Guest' : 'Shiven') }} onSuggestion={(q) => sendMessage(q)} />
+            <WelcomeScreen
+              user={{ displayName: currentUser?.displayName || (guestMode ? 'Guest' : 'Shiven') }}
+              onSuggestion={(q) => sendMessage(q)}
+              creditSummary={guestMode ? null : creditSummary}
+              onOpenUsage={() => setIsUsageModalOpen(true)}
+              onOpenPricing={() => setIsPricingModalOpen(true)}
+            />
           ) : (
             <>
               {messages.map((msg, i) => {
@@ -2821,7 +2998,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           onToggleSwarmMode={() => setSwarmMode(value => !value)}
           swarmBadgeLabel={(isPro || userProfile?.isPro || /pro|ultra/i.test(String(userProfile?.planTier || userProfile?.tier || ''))) ? '15x PRO' : `${swarmQuota.remaining}/5`}
           onOpenReminders={() => setRemindersOpen(true)}
-          onOpenConnectors={() => setConnectorsOpen(true)}
+          onOpenDrive={() => setDriveOpen(true)}
         />
 
         {/* ChatGPT-style bottom non-intrusive Ad Banner */}
@@ -2894,12 +3071,11 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         onClose={() => setRemindersOpen(false)}
         uid={currentUser?.uid}
       />
-      {connectorsOpen && (
-        <ConnectorsModal
-          currentUser={currentUser}
-          onClose={() => setConnectorsOpen(false)}
-        />
-      )}
+      <ZuloraDriveModal
+        open={driveOpen}
+        onClose={() => setDriveOpen(false)}
+        onAttachDriveFile={file => addAttachments([file])}
+      />
     </div>
   );
 };

@@ -47,6 +47,11 @@ export interface UserPersonalMemory {
 const MEMORY_CACHE = new Map<string, { data: UserPersonalMemory; timestamp: number }>();
 const CACHE_TTL_MS = 60_000; // 1 minute cache
 
+export function invalidatePersonalMemoryCache(userId?: string) {
+  if (userId) MEMORY_CACHE.delete(userId);
+  else MEMORY_CACHE.clear();
+}
+
 /**
  * Loads AI Brain settings from Firestore (checks both user document and settings subcollection)
  */
