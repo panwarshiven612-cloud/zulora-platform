@@ -2,7 +2,10 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App, { AppErrorBoundary } from './App.jsx'
 import { AuthProvider } from './context/AuthContext.jsx'
+import { initCapacitorBridge } from './lib/capacitor/nativeBridge'
 import './index.css'
+
+initCapacitorBridge();
 
 window.addEventListener('error', event => {
   console.error('Uncaught application error:', event.error || event.message);

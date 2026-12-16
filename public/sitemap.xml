@@ -85,9 +85,18 @@
   <!-- Terms & Conditions -->
   <url>
     <loc>https://zulora.in/terms</loc>
-    <lastmod>2026-12-07</lastmod>
+    <lastmod>2026-12-16</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.7</priority>
+  </url>
+
+  <!-- About -->
+  <url>
+    <loc>https://zulora.in/about</loc>
+    <lastmod>2026-12-16</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.7</priority>
+  </url>
   </url>
 
 

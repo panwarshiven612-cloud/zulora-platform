@@ -11,6 +11,11 @@ import { useAuth } from '../context/AuthContext';
 import { TIERS } from '../services/firestoreService';
 import { collection, addDoc } from 'firebase/firestore';
 import { db } from '../services/firebase';
+import {
+  isAndroidNativeApp,
+  purchaseGooglePlaySubscription,
+  restoreGooglePlayPurchases
+} from '../lib/billing/playBilling';
 
 const upiUri = (scheme, payment) => {
   const query = new URLSearchParams({
@@ -30,6 +35,42 @@ export const PricingModal = ({ isOpen, onClose }) => {
   const [utrMessage, setUtrMessage] = useState('');
   const [utrError, setUtrError] = useState('');
   const [selectedPayment, setSelectedPayment] = useState({ plan: 'Pro', amount: 299 });
+  const [playProcessing, setPlayProcessing] = useState(false);
+  const isAndroidApp = isAndroidNativeApp();
+
+  const handlePlaySubscribe = async playTier => {
+    setUtrMessage('');
+    setUtrError('');
+    setPlayProcessing(true);
+    try {
+      const res = await purchaseGooglePlaySubscription(playTier, currentUser);
+      if (res.ok) {
+        await refreshProfile();
+        setUtrMessage(res.message);
+      } else {
+        setUtrError(res.message);
+      }
+    } finally {
+      setPlayProcessing(false);
+    }
+  };
+
+  const handlePlayRestore = async () => {
+    setUtrMessage('');
+    setUtrError('');
+    setPlayProcessing(true);
+    try {
+      const res = await restoreGooglePlayPurchases(currentUser);
+      if (res.ok) {
+        await refreshProfile();
+        setUtrMessage(res.message);
+      } else {
+        setUtrError(res.message);
+      }
+    } finally {
+      setPlayProcessing(false);
+    }
+  };
 
   const submitUtr = async event => {
     event.preventDefault();
@@ -230,7 +271,11 @@ export const PricingModal = ({ isOpen, onClose }) => {
               </ul>
             </div>
 
-            {tier === TIERS.PRO ? <button disabled className="w-full py-2.5 rounded-xl text-xs font-bold bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-default">Verified Pro Plan</button> : <button type="button" onClick={() => setSelectedPayment({ plan: 'Pro', amount: 299 })} className="flex w-full items-center justify-center py-2.5 rounded-xl text-xs font-bold text-white azure-gradient-btn">Select Pro · ₹299 / month</button>}
+            {tier === TIERS.PRO
+              ? <button disabled className="w-full py-2.5 rounded-xl text-xs font-bold bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-default">Verified Pro Plan</button>
+              : isAndroidApp
+                ? <button type="button" disabled={playProcessing} onClick={() => handlePlaySubscribe('pro')} className="flex w-full items-center justify-center py-2.5 rounded-xl text-xs font-bold text-white azure-gradient-btn disabled:opacity-60">{playProcessing ? 'Connecting Play Store...' : 'Subscribe via Google Play · ₹299/mo'}</button>
+                : <button type="button" onClick={() => setSelectedPayment({ plan: 'Pro', amount: 299 })} className="flex w-full items-center justify-center py-2.5 rounded-xl text-xs font-bold text-white azure-gradient-btn">Select Pro · ₹299 / month</button>}
           </div>
 
           {/* 3. Ultra Pro Max Tier (₹599 / month) */}
@@ -283,21 +328,58 @@ export const PricingModal = ({ isOpen, onClose }) => {
               </ul>
             </div>
 
-            <button
-              onClick={() => window.open('https://wa.me/916395211325?text=Hi%20Shiven,%20I%20have%20completed%20the%20payment%20to%20shivenpanwar@fam%20for%20Zulora%20AI%20Pro.%20Here%20is%20my%20registered%20email:', '_blank', 'noopener,noreferrer')}
-              disabled={tier === TIERS.ULTRA}
-              className={`w-full py-2.5 rounded-xl text-xs font-bold transition-all ${
-                tier === TIERS.ULTRA 
-                  ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-default'
-                  : 'text-white bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 shadow-md'
-              }`}
-            >
-              {tier === TIERS.ULTRA ? 'Verified Ultra Plan' : 'Submit Payment Proof via WhatsApp'}
-            </button>
+            {isAndroidApp ? (
+              <button
+                type="button"
+                onClick={() => handlePlaySubscribe('ultra')}
+                disabled={tier === TIERS.ULTRA || playProcessing}
+                className={`w-full py-2.5 rounded-xl text-xs font-bold transition-all ${
+                  tier === TIERS.ULTRA
+                    ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-default'
+                    : 'text-white bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 shadow-md disabled:opacity-60'
+                }`}
+              >
+                {tier === TIERS.ULTRA ? 'Verified Ultra Plan' : playProcessing ? 'Connecting Play Store...' : 'Subscribe via Google Play · ₹599/mo'}
+              </button>
+            ) : (
+              <button
+                onClick={() => window.open('https://wa.me/916395211325?text=Hi%20Shiven,%20I%20have%20completed%20the%20payment%20to%20shivenpanwar@fam%20for%20Zulora%20AI%20Pro.%20Here%20is%20my%20registered%20email:', '_blank', 'noopener,noreferrer')}
+                disabled={tier === TIERS.ULTRA}
+                className={`w-full py-2.5 rounded-xl text-xs font-bold transition-all ${
+                  tier === TIERS.ULTRA 
+                    ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-default'
+                    : 'text-white bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 shadow-md'
+                }`}
+              >
+                {tier === TIERS.ULTRA ? 'Verified Ultra Plan' : 'Submit Payment Proof via WhatsApp'}
+              </button>
+            )}
           </div>
 
         </div>
 
+        {isAndroidApp ? (
+          <div className="p-5 rounded-2xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-bold text-slate-900 dark:text-white">Google Play Store Subscriptions</p>
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  Subscriptions renew monthly via Google Play Billing and can be managed or cancelled anytime in Play Store Settings.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={playProcessing}
+                onClick={handlePlayRestore}
+                className="rounded-xl border border-sky-300 bg-white px-3.5 py-2 text-xs font-bold text-sky-700 hover:bg-sky-100 dark:border-sky-700 dark:bg-slate-900 dark:text-sky-300"
+              >
+                Restore Play Purchases
+              </button>
+            </div>
+            {utrError && <p role="alert" className="text-xs text-rose-600 dark:text-rose-300">{utrError}</p>}
+            {utrMessage && <p role="status" className="text-xs text-emerald-700 dark:text-emerald-300">{utrMessage}</p>}
+          </div>
+        ) : (
         <div className="p-5 rounded-2xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 space-y-3">
           <p className="text-sm font-bold text-slate-900 dark:text-white">UPI payment and Pro activation</p>
           <div className="flex flex-wrap gap-2">
@@ -338,6 +420,7 @@ export const PricingModal = ({ isOpen, onClose }) => {
             </div>
           </form>
         </div>
+        )}
 
         {/* Enterprise & Founder WhatsApp Card */}
         <div className="p-4 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4">

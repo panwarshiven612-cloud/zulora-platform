@@ -63,6 +63,16 @@ const ROUTE_META = {
     description: 'Terms of Service and Developer API Gateway policies for Zulora AI (zulora.in): API key rules, tier quotas, acceptable use, and liability.',
     canonical: `${BASE_URL}/terms`
   },
+  '/privacy': {
+    title: 'Privacy Policy — Zulora AI & Android App',
+    description: 'Privacy Policy for Zulora AI (zulora.in) covering Google Sign-In, prompts, uploaded media, Android permissions, security, and deletion rights.',
+    canonical: `${BASE_URL}/privacy`
+  },
+  '/about': {
+    title: 'About Zulora AI — Shiven Panwar',
+    description: 'Learn about Zulora AI (zulora.in), founded by Shiven Panwar: multi-agent AI Swarm, 3D game/web studio, media analysis, and Developer API Gateway.',
+    canonical: `${BASE_URL}/about`
+  },
   '/api-keys': {
     title: 'Developer API Keys & Gateway — Zulora AI',
     description: 'Generate and manage Zulora API keys for /api/v1/models and OpenAI-compatible /api/v1/chat/completions endpoints.',

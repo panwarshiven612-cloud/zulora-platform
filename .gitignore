@@ -22,3 +22,15 @@ Thumbs.db
 *.local
 .continue/
 
+# Android / Gradle local artifacts & signing secrets
+*.keystore
+*.jks
+android/keystore.properties
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/capacitor-cordova-android-plugins/build/
+android/.idea/
+android/captures/
+

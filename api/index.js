@@ -4,6 +4,7 @@ import limitsHandler from '../server/handlers/limits.js';
 import mediaDownloadHandler from '../server/handlers/media-download.js';
 import notificationsSendHandler from '../server/handlers/notifications-send.js';
 import paymentUtrHandler from '../server/handlers/payments/utr.js';
+import paymentPlayVerifyHandler from '../server/handlers/payments/play-verify.js';
 import searchHandler from '../server/handlers/search.js';
 import swarmExecuteHandler from '../server/handlers/swarm-execute.js';
 import telegramHandler from '../server/handlers/telegram.js';
@@ -36,6 +37,7 @@ const ROUTES = Object.freeze({
   'media/video': videoHandler,
   'notifications/send': notificationsSendHandler,
   'payments/utr': paymentUtrHandler,
+  'payments/play-verify': paymentPlayVerifyHandler,
   telegram: telegramHandler,
   'telegram/generate-code': telegramHandler,
   'telegram/generate_code': telegramHandler,
@@ -77,9 +79,34 @@ function normalizeLegacyAction(req, route) {
   if (route === 'media/image') req.body = { ...body, action: 'image' };
 }
 
+const ALLOWED_ORIGINS = new Set([
+  'https://zulora.in',
+  'https://www.zulora.in',
+  'https://localhost',
+  'http://localhost',
+  'http://localhost:3000',
+  'http://localhost:5173',
+  'capacitor://localhost'
+]);
+
+function applyCorsHeaders(req, res) {
+  const origin = String(req?.headers?.origin || '').trim();
+  if (ALLOWED_ORIGINS.has(origin) || /^https:\/\/[\w-]+\.zulora\.in$/i.test(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Authorization, x-api-key, Content-Type, Accept, X-Zulora-Client');
+  res.setHeader('Access-Control-Allow-Credentials', 'true');
+}
+
 export default async function handler(req, res) {
   try {
+    applyCorsHeaders(req, res);
     const route = routePath(req);
+    if (req.method === 'OPTIONS' && !route.startsWith('v1/')) {
+      return res.status(204).end();
+    }
     let target = ROUTES[route];
     if (!target) {
       if (route.startsWith('video-render/')) target = videoRenderHandler;

@@ -759,7 +759,7 @@ async function tryOpenAiProvider(provider, messages, options = {}) {
   const configs = {
     groq: {
       url: 'https://api.groq.com/openai/v1/chat/completions',
-      models: [...new Set([options.model || 'llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.1-8b-instant'])],
+      models: [...new Set([options.model || 'llama-3.3-70b-versatile', 'qwen/qwen3-32b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.1-8b-instant'])],
       label: 'Groq LPU',
       extraHeaders: {}
     },
@@ -786,9 +786,11 @@ async function tryOpenAiProvider(provider, messages, options = {}) {
   const firstTokenTimeoutMs = options.timeoutMs || (options.coding ? 18_000 : 10_000);
   const requestedTokens = Number(options.maxTokens) || (options.coding ? 32_768 : 16_384);
 
-  for (const modelName of config.models.slice(0, 4)) {
+  for (const modelName of config.models.slice(0, 5)) {
     const modelMaxTokens = modelName.includes('8b-instant') ? Math.min(requestedTokens, 8_192) : Math.min(requestedTokens, 32_768);
+    const supportsGroqReasoning = provider === 'groq' && /(?:qwen|gpt-oss)/i.test(modelName);
     for (const { key, index } of keys) {
+      let text = '';
       try {
         const headers = { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', ...config.extraHeaders };
         const requestBody = {
@@ -796,7 +798,7 @@ async function tryOpenAiProvider(provider, messages, options = {}) {
           messages,
           temperature: options.reasoning ? 0.6 : 0.7,
           ...(options.stream ? { stream: true, ...(provider === 'groq' || provider === 'openrouter' ? { stream_options: { include_usage: true } } : {}) } : {}),
-          ...(options.reasoning && provider === 'groq' && !modelName.includes('8b-instant')
+          ...(options.reasoning && supportsGroqReasoning
             ? { max_completion_tokens: Math.min(requestedTokens, 16_384), reasoning_effort: 'high', reasoning_format: 'hidden' }
             : { max_tokens: modelMaxTokens })
         };
@@ -807,7 +809,6 @@ async function tryOpenAiProvider(provider, messages, options = {}) {
         if (response.ok) {
           options.onProvider?.(config.label, modelName);
           let tokenUsage;
-          let text;
           if (options.stream) {
             text = await readProviderEventStream(
               response,

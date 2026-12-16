@@ -43,7 +43,7 @@ export const API_MODELS = Object.freeze({
   },
   'zulora-3.8-flash': {
     id: 'zulora-3.8-flash',
-    backendModels: ['gemini-3.8-flash', 'gemini-3.6-flash'],
+    backendModels: ['gemini-3.8-flash', 'gemini-4-hydrogen'],
     proOnly: true,
     rpmFree: 0,
     rpmPro: 60,
@@ -806,16 +806,29 @@ export async function runBackendModelForGateway(ctx, onChunk) {
   const stream = Boolean(onChunk);
 
   const attemptTimeoutMs = ctx.spec?.proOnly ? 26_000 : 16_000;
+  let carriedText = '';
+  let carriedPromptTokens = 0;
+  let carriedCompletionTokens = 0;
+
   for (const backendModel of ctx.spec.backendModels) {
     for (const { key, index } of candidates) {
       const endpoint = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
+      const isResumeTurn = Boolean(carriedText.length > 0);
+      const turnContents = isResumeTurn
+        ? [
+            ...ctx.contents,
+            { role: 'model', parts: [{ text: carriedText }] },
+            { role: 'user', parts: [{ text: `Continue seamlessly from the exact cut-off point below without repeating earlier characters:\n...${carriedText.slice(-3_500)}` }] }
+          ]
+        : ctx.contents;
+      let outputText = '';
       try {
         const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${backendModel}:${endpoint}`, {
           method: 'POST',
           signal: AbortSignal.timeout(attemptTimeoutMs),
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
           body: JSON.stringify({
-            contents: ctx.contents,
+            contents: turnContents,
             ...(ctx.sysMsg ? { system_instruction: { parts: [{ text: ctx.sysMsg }] } } : {}),
             generationConfig: { temperature: ctx.temperature, maxOutputTokens: ctx.maxOutputTokens }
           })
@@ -830,7 +843,6 @@ export async function runBackendModelForGateway(ctx, onChunk) {
           continue;
         }
 
-        let outputText = '';
         let promptTokens = 0;
         let completionTokens = 0;
 
@@ -853,6 +865,7 @@ export async function runBackendModelForGateway(ctx, onChunk) {
                 const chunk = parsed.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
                 if (chunk) {
                   outputText += chunk;
+                  carriedText += chunk;
                   onChunk(chunk);
                 }
                 const um = parsed.usageMetadata;
@@ -871,6 +884,7 @@ export async function runBackendModelForGateway(ctx, onChunk) {
         } else {
           const data = await response.json();
           outputText = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+          if (outputText) carriedText = isResumeTurn ? `${carriedText}${outputText}` : outputText;
           const um = data.usageMetadata || {};
           promptTokens = Number(um.promptTokenCount || 0);
           completionTokens = Number(um.candidatesTokenCount || 0) + Number(um.thoughtsTokenCount || 0);
@@ -879,21 +893,32 @@ export async function runBackendModelForGateway(ctx, onChunk) {
           }
         }
 
-        if (!outputText) continue;
+        if (!outputText && !carriedText) continue;
         apiKeyPool.succeeded('gemini', index);
 
+        const finalText = carriedText || outputText;
         if (!promptTokens) {
           const charsIn = ctx.contents.reduce((s, c) => s + String(c.parts?.[0]?.text || '').length, 0) + ctx.sysMsg.length;
           promptTokens = Math.max(1, Math.ceil(charsIn / 4));
         }
         if (!completionTokens) {
-          completionTokens = Math.max(1, Math.ceil(outputText.length / 4));
+          completionTokens = Math.max(1, Math.ceil(finalText.length / 4));
         }
-        return { text: sanitizeZuloraIdentityText(outputText), promptTokens, completionTokens, totalTokens: promptTokens + completionTokens };
+        const totalIn = carriedPromptTokens + promptTokens;
+        const totalOut = carriedCompletionTokens + completionTokens;
+        return { text: sanitizeZuloraIdentityText(finalText), promptTokens: totalIn, completionTokens: totalOut, totalTokens: totalIn + totalOut };
       } catch {
+        carriedPromptTokens += Math.max(1, Math.ceil((ctx.sysMsg.length + 256) / 4));
+        carriedCompletionTokens += Math.ceil(outputText.length / 4);
         apiKeyPool.failed('gemini', index);
       }
     }
+  }
+
+  if (carriedText.trim().length > 40) {
+    const fallbackIn = carriedPromptTokens || Math.max(1, Math.ceil((ctx.contents.reduce((s, c) => s + String(c.parts?.[0]?.text || '').length, 0) + ctx.sysMsg.length) / 4));
+    const fallbackOut = carriedCompletionTokens || Math.max(1, Math.ceil(carriedText.length / 4));
+    return { text: sanitizeZuloraIdentityText(carriedText), promptTokens: fallbackIn, completionTokens: fallbackOut, totalTokens: fallbackIn + fallbackOut };
   }
 
   throw Object.assign(new Error('Zulora inference cluster is temporarily unavailable. Please retry in a moment.'), { status: 503 });
