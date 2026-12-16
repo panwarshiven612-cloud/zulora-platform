@@ -95,7 +95,6 @@ import { parseReminderRequest, createReminder, syncAndArmReminders } from '../se
 import { analyzeUploadedVideo, buildVideoContextSummary, MAX_INLINE_VIDEO_BYTES } from '../lib/video/processor';
 import { formatZuloraModelDisplay } from '../lib/ai/models';
 import { WeatherSummaryCard, ProductShowcaseGrid, StructuredCalloutCard, BentoGridCards } from './chat/RichAnswerBlocks';
-import VideoHighlightClipper from './video/VideoHighlightClipper';
 import VideoContactGridDrawer from './video/VideoContactGridDrawer';
 import RemindersDrawer from './chat/RemindersDrawer';
 import ZuloraDriveModal from './drive/ZuloraDriveModal';
@@ -252,7 +251,7 @@ const CodeBlock = memo(({ language, value }) => {
     }).catch(error => console.warn('Could not copy code:', error));
   }, [value]);
 
-  const isAsciiBoxArt = (!lang || ['text', 'plaintext', 'ascii'].includes(lang.toLowerCase())) &&
+  const isAsciiBoxArt = (!language || ['text', 'plaintext', 'ascii'].includes(language.toLowerCase())) &&
     (/(?:\+-{3,}\+|┌─{3,}┐|└─{3,}┘|│[^\n]{4,}│)/.test(value));
 
   if (isAsciiBoxArt) {
@@ -552,7 +551,7 @@ const TypingIndicator = () => (
 /* ============================================================
    MESSAGE BUBBLE
    ============================================================ */
-const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onOpenSwarmSandbox, onOpenContactGrid, onReconnect, onSwitchModel, onOpenPricing, onSendOptionAnswer, onResumeChatCheckpoint, getVideoSourceFile, onExportPdf }) => {
+const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onOpenSwarmSandbox, onOpenContactGrid, onReconnect, onSwitchModel, onOpenPricing, onSendOptionAnswer, onResumeChatCheckpoint, onExportPdf }) => {
   const isUser = message.role === 'user';
   const timestamp = message.timestamp
     ? new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -607,24 +606,33 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
           {isUser ? (
             <>
               <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">{message.displayContent || message.content}</p>
-              {attachmentPreviews.length > 0 && <div className="mt-3 grid max-w-md grid-cols-1 gap-2 sm:grid-cols-2">
-                {attachmentPreviews.map((attachment, attachmentIndex) => (
-                  <div key={`${attachment.name}-${attachmentIndex}`} className="overflow-hidden rounded-xl border border-white/30 bg-slate-950/15">
-                    {attachment.mimeType?.startsWith('image/') ? (
-                      <a href={attachment.url} target="_blank" rel="noreferrer" aria-label={`Open ${attachment.name}`}>
-                        <img src={attachment.url} alt={attachment.name} className="max-h-64 w-full object-contain" />
-                      </a>
-                    ) : attachment.mimeType?.startsWith('video/') ? (
-                      <video src={attachment.url} controls preload="metadata" aria-label={attachment.name} className="max-h-64 w-full bg-black object-contain" />
-                    ) : (
-                      <a href={attachment.url} target="_blank" rel="noreferrer" className="flex items-center gap-2 px-3 py-2 text-xs font-semibold text-white underline">
-                        <Paperclip className="h-4 w-4 shrink-0" /><span className="truncate">{attachment.name}</span>
-                      </a>
-                    )}
-                    <p className="truncate px-2 py-1 text-[10px] text-white/80">{attachment.name}</p>
+              {(() => {
+                const persistedMedia = Array.isArray(message.mediaAttachments)
+                  ? message.mediaAttachments.filter(att => att?.url)
+                  : [];
+                const displayAttachments = attachmentPreviews.length > 0 ? attachmentPreviews : persistedMedia;
+                if (!displayAttachments.length) return null;
+                return (
+                  <div className="mt-3 grid max-w-md grid-cols-1 gap-2 sm:grid-cols-2">
+                    {displayAttachments.map((attachment, attachmentIndex) => (
+                      <div key={`${attachment.name || 'media'}-${attachmentIndex}`} className="overflow-hidden rounded-xl border border-white/30 bg-slate-950/15">
+                        {attachment.mimeType?.startsWith('image/') ? (
+                          <a href={attachment.url} target="_blank" rel="noreferrer" aria-label={`Open ${attachment.name || 'image'}`}>
+                            <img src={attachment.url} alt={attachment.name || 'Uploaded image'} className="max-h-64 w-full object-contain" />
+                          </a>
+                        ) : attachment.mimeType?.startsWith('video/') ? (
+                          <video src={attachment.url} controls playsInline preload="metadata" aria-label={attachment.name || 'Uploaded video'} className="max-h-64 w-full bg-black object-contain" />
+                        ) : (
+                          <a href={attachment.url} target="_blank" rel="noreferrer" className="flex items-center gap-2 px-3 py-2 text-xs font-semibold text-white underline">
+                            <Paperclip className="h-4 w-4 shrink-0" /><span className="truncate">{attachment.name || 'Attachment'}</span>
+                          </a>
+                        )}
+                        <p className="truncate px-2 py-1 text-[10px] text-white/80">{attachment.name || 'Media'}</p>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>}
+                );
+              })()}
               
             </>
           ) : (
@@ -746,15 +754,6 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
                     <ChevronRight className="h-3.5 w-3.5" />
                   </button>
                 </div>
-              )}
-              {Array.isArray(message.videoHighlights) && message.videoHighlights.length > 0 && (
-                <VideoHighlightClipper
-                  filename={message.videoContext?.filename || 'video.mp4'}
-                  duration={Number(message.videoContext?.metadata?.duration) || 30}
-                  highlights={message.videoHighlights}
-                  sourceFile={getVideoSourceFile?.(message.videoCacheId) || null}
-                  sourceUrl={message.videoSourceUrl || message.videoContext?.videoUrl || ''}
-                />
               )}
               {message.generatedImageUrl && (
                 <div className="mt-3 space-y-2">
@@ -1295,7 +1294,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   const thinkingTimerRef = useRef(null);
   const activeStreamCleanupsRef = useRef(new Set());
   const activeRequestsRef = useRef(new Map());
-  const uploadedVideoFilesRef = useRef(new Map());
   const activeGenerationControllerRef = useRef(null);
   const chatMountedRef = useRef(true);
   // App-switch stream persistence: tracks page visibility without aborting active streams
@@ -1467,15 +1465,29 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
     }
     lastActiveSessionIdRef.current = nextSessionId;
     const savedVideoAsset = activeSession?.mediaAssets?.videoUrl
-      || (Array.isArray(activeSession?.messages) ? [...activeSession.messages].reverse().find(m => m?.videoSourceUrl || m?.videoContext?.videoUrl) : null);
+      || (Array.isArray(activeSession?.messages) ? [...activeSession.messages].reverse().find(m =>
+        m?.videoSourceUrl
+        || m?.videoContext?.videoUrl
+        || (Array.isArray(m?.mediaAttachments) && m.mediaAttachments.some(a => a?.mimeType?.startsWith('video/') && a?.url))
+      ) : null);
+    const matchedVideoAttachment = Array.isArray(savedVideoAsset?.mediaAttachments)
+      ? savedVideoAsset.mediaAttachments.find(a => a?.mimeType?.startsWith('video/') && a?.url)?.url
+      : '';
     lastPersistedVideoUrlRef.current = typeof savedVideoAsset === 'string'
       ? savedVideoAsset
-      : (savedVideoAsset?.videoSourceUrl || savedVideoAsset?.videoContext?.videoUrl || '');
+      : (savedVideoAsset?.videoSourceUrl || savedVideoAsset?.videoContext?.videoUrl || matchedVideoAttachment || '');
     const savedImgAsset = activeSession?.mediaAssets?.imageUrl
-      || (Array.isArray(activeSession?.messages) ? [...activeSession.messages].reverse().find(m => m?.cloudinaryImageUrl || m?.generatedImageUrl) : null);
+      || (Array.isArray(activeSession?.messages) ? [...activeSession.messages].reverse().find(m =>
+        m?.cloudinaryImageUrl
+        || m?.generatedImageUrl
+        || (Array.isArray(m?.mediaAttachments) && m.mediaAttachments.some(a => a?.mimeType?.startsWith('image/') && a?.url))
+      ) : null);
+    const matchedImageAttachment = Array.isArray(savedImgAsset?.mediaAttachments)
+      ? savedImgAsset.mediaAttachments.find(a => a?.mimeType?.startsWith('image/') && a?.url)?.url
+      : '';
     lastPersistedImageUrlRef.current = typeof savedImgAsset === 'string'
       ? savedImgAsset
-      : (savedImgAsset?.cloudinaryImageUrl || savedImgAsset?.generatedImageUrl || '');
+      : (savedImgAsset?.cloudinaryImageUrl || savedImgAsset?.generatedImageUrl || matchedImageAttachment || '');
     const sessionIsProcessing = Array.from(activeRequestsRef.current.values()).includes(nextSessionId);
     setLoading(sessionIsProcessing);
     setShowThinking(sessionIsProcessing);
@@ -1849,6 +1861,11 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
     }
     if (generationController.signal.aborted) { finishPreparation(); return; }
 
+    const messagePreviews = activeAttachedFiles.map(file => {
+      const url = URL.createObjectURL(file);
+      messagePreviewUrlsRef.current.add(url);
+      return { name: file.name, mimeType: attachmentMimeType(file), url };
+    });
     const userMsg = {
       id: Date.now().toString(),
       role: 'user',
@@ -1856,12 +1873,10 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       displayContent: basePrompt, // show original prompt in UI
       timestamp: Date.now(),
       attachments: activeAttachedFiles.map(f => f.name),
+      mediaAttachments: messagePreviews
+        .filter(p => p.mimeType?.startsWith('image/') || p.mimeType?.startsWith('video/'))
+        .map(p => ({ name: p.name, mimeType: p.mimeType, url: '' }))
     };
-    const messagePreviews = activeAttachedFiles.map(file => {
-      const url = URL.createObjectURL(file);
-      messagePreviewUrlsRef.current.add(url);
-      return { name: file.name, mimeType: attachmentMimeType(file), url };
-    });
     if (messagePreviews.length) setMessageMedia(previous => new Map(previous).set(userMsg.id, messagePreviews));
 
     const newMessages = [...messages, userMsg];
@@ -2123,12 +2138,22 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       // Persist uploaded image or video to Cloudinary + Library (with 30-day auto-expiry lifecycle)
       let persistedVideoUrl = persistedSessionVideoUrl;
       let persistedImageUrl = persistedSessionImageUrl;
-      if (videoAttachFile) {
-        uploadToCloudinary(videoAttachFile, `users/${currentUser?.uid || 'guest'}/chat`, undefined, 35_000)
+      const patchUserMediaAttachment = (name, mimePrefix, permanentUrl) => {
+        if (!permanentUrl) return;
+        userMsg.mediaAttachments = (Array.isArray(userMsg.mediaAttachments) ? userMsg.mediaAttachments : []).map(att =>
+          (att.name === name || att.mimeType?.startsWith(mimePrefix)) ? { ...att, url: permanentUrl } : att
+        );
+        if (isRequestCurrent()) {
+          setMessages(prev => prev.map(m => m.id === userMsg.id ? { ...m, mediaAttachments: userMsg.mediaAttachments } : m));
+        }
+      };
+      const videoUploadPromise = videoAttachFile
+        ? uploadToCloudinary(videoAttachFile, `users/${currentUser?.uid || 'guest'}/chat`, undefined, 35_000)
           .then(cRes => {
-            if (!cRes?.url) return;
+            if (!cRes?.url) return '';
             persistedVideoUrl = cRes.url;
             lastPersistedVideoUrlRef.current = cRes.url;
+            patchUserMediaAttachment(videoAttachFile.name, 'video/', cRes.url);
             if (currentUser?.uid) {
               firestoreService.saveAsset(currentUser.uid, {
                 type: 'video',
@@ -2140,15 +2165,17 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
                 provider: 'Cloudinary'
               }).catch(() => {});
             }
+            return cRes.url;
           })
-          .catch(() => {});
-      }
-      if (imageAttachFile) {
-        uploadToCloudinary(imageAttachFile, `users/${currentUser?.uid || 'guest'}/chat`, undefined, 25_000)
+          .catch(() => '')
+        : Promise.resolve('');
+      const imageUploadPromise = imageAttachFile
+        ? uploadToCloudinary(imageAttachFile, `users/${currentUser?.uid || 'guest'}/chat`, undefined, 25_000)
           .then(cRes => {
-            if (!cRes?.url) return;
+            if (!cRes?.url) return '';
             persistedImageUrl = cRes.url;
             lastPersistedImageUrlRef.current = cRes.url;
+            patchUserMediaAttachment(imageAttachFile.name, 'image/', cRes.url);
             if (currentUser?.uid) {
               firestoreService.saveAsset(currentUser.uid, {
                 type: 'image',
@@ -2160,9 +2187,10 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
                 provider: 'Cloudinary'
               }).catch(() => {});
             }
+            return cRes.url;
           })
-          .catch(() => {});
-      }
+          .catch(() => '')
+        : Promise.resolve('');
 
       if (guestMode && !currentUser?.uid && (imageGenRequest || videoEditRequest)) {
         setShowGuestUpgrade(true);
@@ -2233,10 +2261,13 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           } else {
             const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
             setQueryTime(elapsed);
-            const transcriptSection = vRes.transcript?.transcriptText
-              ? `\n\n### Audio Transcript\n${vRes.transcript.transcriptText}`
+            if (!persistedVideoUrl) {
+              persistedVideoUrl = (await videoUploadPromise.catch(() => '')) || persistedVideoUrl;
+            }
+            const transcriptSection = vRes.transcript?.transcriptText && !String(vRes.analysis || '').includes(vRes.transcript.transcriptText.slice(0, 40))
+              ? `\n\n### Speech & Audio Transcript\n${vRes.transcript.transcriptText}`
               : '';
-              const sheetImages = (vRes.contactSheets || []).map((url, idx) => ({
+            const sheetImages = (vRes.contactSheets || []).map((url, idx) => ({
               url,
               title: `Contact Sheet ${idx + 1} (${vRes.metadata?.duration}s · ${vRes.sampledFps}fps)`,
               domain: 'zulora.in'
@@ -2248,9 +2279,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
                 timestamp: f.timestamp || ''
               }))
               .filter(f => Boolean(f.url));
-            if (vRes.cacheId && videoAnalysisFile) {
-              uploadedVideoFilesRef.current.set(vRes.cacheId, videoAnalysisFile);
-            }
             const videoContextRecord = {
               filename: videoAnalysisFile.name,
               cacheId: vRes.cacheId,
@@ -2259,13 +2287,12 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
               timeline: vRes.timeline || '',
               transcript: vRes.transcript || null,
               analysis: vRes.analysis || '',
-              highlights: Array.isArray(vRes.highlights) ? vRes.highlights : [],
               summary: videoSummaryText
             };
             const aiMsg = {
               id: assistantId,
               role: 'assistant',
-              content: `${vRes.analysis}${transcriptSection}\n\n*Analyzed ${vRes.frameCount || 0} adaptive frames (${vRes.sceneChangeCount || 0} scene changes) across ${vRes.metadata?.duration}s (${vRes.metadata?.width}×${vRes.metadata?.height}).*`,
+              content: `${vRes.analysis}${transcriptSection}\n\n*Clip duration: ${vRes.metadata?.duration || '?'}s (${vRes.metadata?.width || '?'}×${vRes.metadata?.height || '?'})*`,
               timestamp: Date.now(),
               model: 'Zulora 3.8 Flash · Video Analyst',
               provider: 'Zulora Video Analyst',
@@ -2274,7 +2301,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
               videoCacheId: vRes.cacheId,
               videoSourceUrl: persistedVideoUrl || vRes.videoUrl || '',
               videoContext: videoContextRecord,
-              videoHighlights: Array.isArray(vRes.highlights) ? vRes.highlights : [],
               queryTime: elapsed,
               thinkingSteps: shouldShowThinkingBox ? [...thinkingSteps] : undefined
             };
@@ -2322,11 +2348,15 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
       }
 
       if (videoEditRequest && (videoAttachFile || persistedVideoUrl)) {
-        pushThinkingStep('Preparing user video for real editing...', 'running');
+        pushThinkingStep('Preparing your uploaded video for editing...', 'running');
         try {
+          if (!persistedVideoUrl && videoAttachFile && videoAttachFile.size > 2_000_000) {
+            pushThinkingStep('Uploading source video to cloud editor...', 'running');
+            persistedVideoUrl = (await videoUploadPromise.catch(() => '')) || persistedVideoUrl;
+          }
           let editedVideo = null;
-          if (persistedVideoUrl || /\b(trim|cut|clip|speed|slow|faster|grayscale|black|sepia|vibrant|sharpen|filter)\b/i.test(basePrompt)) {
-            const videoDataUrl = videoAttachFile && videoAttachFile.size <= 2_100_000
+          if (persistedVideoUrl || (videoAttachFile && videoAttachFile.size <= 2_100_000)) {
+            const videoDataUrl = !persistedVideoUrl && videoAttachFile && videoAttachFile.size <= 2_100_000
               ? await getAttachmentDataUrl(videoAttachFile, generationController.signal)
               : '';
             const idToken = currentUser?.getIdToken ? await currentUser.getIdToken().catch(() => '') : '';
@@ -2344,13 +2374,21 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
             });
             if (editResp.ok) {
               const editData = await editResp.json();
-              if (editData?.url) editedVideo = { url: editData.url };
+              if (editData?.url) {
+                editedVideo = {
+                  url: editData.url,
+                  summary: editData.summary || `Applied edits (${Array.isArray(editData.appliedEdits) ? editData.appliedEdits.join(', ') : 'FFmpeg pipeline'}) directly to your uploaded video.`
+                };
+              }
             }
           }
           if (!editedVideo && videoAttachFile) {
             editedVideo = await runFullVideoPipeline(videoAttachFile, basePrompt, p => {
               pushThinkingStep(`${p.stage}: ${p.message || ''}`, p.stage === 'Done' ? 'done' : 'running', `${p.percent}%`);
             }, currentUser, generationController.signal);
+          }
+          if (!editedVideo?.url) {
+            throw new Error('Could not complete video editing on this clip. Please ensure your video is uploaded cleanly and try again.');
           }
 
           const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -2360,11 +2398,12 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           const aiMsg = {
             id: assistantId,
             role: 'assistant',
-            content: `Here is your edited video with synced kinetic captions and motion graphics! 🎬\n\n* **Canvas:** 1080x1920 (9:16 Vertical Reel)\n* **Audio/Speech:** Synced Hinglish Roman script captions\n* **Status:** Saved to Media Library\n\nYou can play it directly, download using the button below, or ask to tweak fonts, colors, or pacing!`,
+            content: `Your uploaded video has been edited directly! 🎬\n\n* **Source:** ${videoAttachFile?.name || 'Attached video'}\n* **Result:** ${editedVideo.summary || 'Processed your exact video with your requested edits.'}\n\nPlay or download the edited video below, or ask for another adjustment!`,
             timestamp: Date.now(),
             model: 'Zulora Video Studio',
             provider: 'Video Motion Engine',
             generatedVideoUrl: editedVideo.url,
+            videoSourceUrl: persistedVideoUrl || editedVideo.url,
             queryTime: elapsed,
             thinkingSteps: shouldShowThinkingBox ? [...thinkingSteps] : undefined
           };
@@ -2931,7 +2970,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
                       onSwitchModel={handleModelPreferenceChange}
                       onOpenPricing={() => setIsPricingModalOpen(true)}
                       onSendOptionAnswer={text => sendMessage(text)}
-                      getVideoSourceFile={cacheId => uploadedVideoFilesRef.current.get(cacheId) || null}
                       onExportPdf={async (msgObj, titlePrompt) => {
                         try {
                           const art = await generateExportArtifact('pdf', titlePrompt?.slice(0, 50) || 'Zulora Notes', msgObj.content || '');

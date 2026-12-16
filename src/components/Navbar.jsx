@@ -3,10 +3,9 @@ import {
   Sparkles, MessageSquare, Image as ImageIcon, Film,
   Sun, Moon, LogOut, ChevronDown, Menu, Zap, BarChart3,
   User, Crown, Settings, Clock, Shield,
-  Code2, Plus, Radio, Mic, FolderOpen, MessageSquarePlus
+  Code2, Plus, Radio, Mic, FolderOpen
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import FeedbackAssistantDrawer from './FeedbackAssistantDrawer';
 
 const LOGO_URL = '/assets/zulora-logo.png';
 const ADMIN_EMAILS = ['panwarshiven612@gmail.com', 'zulora.help@gmail.com'];
@@ -27,7 +26,6 @@ const Navbar = ({ activeTab, setActiveTab, onOpenMobileSidebar, onOpenSettings, 
   const isAdmin = Boolean(currentUser?.email && ADMIN_EMAILS.includes(currentUser.email));
 
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
-  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const profileRef = useRef(null);
 
   useEffect(() => {
@@ -123,18 +121,6 @@ const Navbar = ({ activeTab, setActiveTab, onOpenMobileSidebar, onOpenSettings, 
           )}
 
           
-
-          {/* Zulora Support Floating Assistant */}
-          <button
-            type="button"
-            onClick={() => setFeedbackOpen(true)}
-            title="Zulora Support & Feedback Assistant"
-            aria-label="Open Zulora Support"
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200/60 dark:border-slate-700/50 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-sky-400/60 hover:text-sky-600 dark:hover:text-sky-400 glass-pearl dark:glass-dark transition-all"
-          >
-            <MessageSquarePlus className="w-3.5 h-3.5 text-sky-500" />
-            <span className="hidden lg:inline">Zulora Support</span>
-          </button>
 
           {/* Usage */}
           {!guestMode && <button
@@ -235,7 +221,6 @@ const Navbar = ({ activeTab, setActiveTab, onOpenMobileSidebar, onOpenSettings, 
           </div>
         </div>
       </div>
-      <FeedbackAssistantDrawer open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
     </header>
   );
 };

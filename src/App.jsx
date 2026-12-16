@@ -6,6 +6,8 @@ import Dashboard from './pages/Dashboard';
 import GuestGateModal from './components/GuestGateModal';
 import TaskToastHost from './components/TaskToastHost';
 import TermsPage from './pages/TermsPage';
+import PrivacyPage from './pages/PrivacyPage';
+import AboutPage from './pages/AboutPage';
 import { useSeoMeta } from './hooks/useSeoMeta';
 import ZuloraLogo from './components/ZuloraLogo';
 
@@ -198,9 +200,15 @@ const AppRouter = () => {
     return <LandingPage onTryDemo={() => navigate('/dashboard', false)} onSignIn={() => navigate('/login', false)} />;
   }
 
-  // Public Terms & Conditions route
+  // Public Legal & About routes (Play Store & Web compliance)
   if (pathname === '/terms' || pathname === '/terms.html') {
     return <TermsPage onNavigate={navigate} />;
+  }
+  if (pathname === '/privacy' || pathname === '/privacy.html') {
+    return <PrivacyPage onNavigate={navigate} />;
+  }
+  if (pathname === '/about' || pathname === '/about.html') {
+    return <AboutPage onNavigate={navigate} />;
   }
 
   // Dashboard owns its auth-loading state and renders chat in guest mode.

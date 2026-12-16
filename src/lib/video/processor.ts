@@ -29,16 +29,6 @@ export interface VideoClientFrame {
   base64: string;
 }
 
-export interface VideoHighlightSegment {
-  title: string;
-  startSec: number;
-  endSec: number;
-  startTime: string;
-  endTime: string;
-  score?: number;
-  reason?: string;
-}
-
 export interface VideoAnalysisResponse {
   ok: boolean;
   cacheId: string;
@@ -51,7 +41,6 @@ export interface VideoAnalysisResponse {
   contactSheets: string[];
   videoUrl?: string;
   frames?: Array<{ timestamp?: string; timestampSec?: number; mimeType?: string; dataUrl?: string; base64?: string }>;
-  highlights?: VideoHighlightSegment[];
   transcript: {
     hasSpeech: boolean;
     transcriptText: string;
@@ -320,10 +309,9 @@ export function buildVideoContextSummary(filename: string, vRes: Partial<VideoAn
   const transcriptText = vRes?.transcript?.transcriptText || 'No speech detected.';
   const parts = [
     `[UPLOADED VIDEO CONTEXT — "${filename || 'uploaded-video.mp4'}"]`,
-    `Specs: ${duration}, ${resolution}, ${vRes?.frameCount || 0} sampled frames (${vRes?.sampledFps || 1}fps).`,
-    vRes?.timeline ? `Timeline:\n${String(vRes.timeline).slice(0, 1800)}` : '',
-    `Audio Transcript:\n${String(transcriptText).slice(0, 1000)}`,
-    vRes?.analysis ? `Visual Analysis:\n${String(vRes.analysis).slice(0, 2200)}` : ''
+    `Specs: ${duration}, ${resolution}.`,
+    `Speech & Audio Transcript:\n${String(transcriptText).slice(0, 1500)}`,
+    vRes?.analysis ? `Content Summary:\n${String(vRes.analysis).slice(0, 2200)}` : ''
   ].filter(Boolean);
   return parts.join('\n\n');
 }
@@ -333,7 +321,7 @@ export async function analyzeUploadedVideo(
   authToken?: string,
   onProgress?: (stage: string, percent: number) => void,
   signal?: AbortSignal,
-  options: { maxAllowedSeconds?: number } = {}
+  options: { maxAllowedSeconds?: number; prompt?: string } = {}
 ): Promise<VideoAnalysisResponse> {
   let requestPayload: Record<string, any>;
 
@@ -355,15 +343,15 @@ export async function analyzeUploadedVideo(
 
     let videoBase64 = '';
     let videoUrl = '';
-    if (input.size <= Math.min(MAX_INLINE_VIDEO_BYTES, 1_400_000) && !extracted?.contactSheets?.length) {
+    if (input.size <= 1_200_000) {
       videoBase64 = await readFileAsDataUrlSafe(input, signal);
-    } else if (!extracted?.contactSheets?.length) {
-      onProgress?.('Uploading video securely for audio/scene scan...', 28);
+    } else if (!extracted?.contactSheets?.length || extracted?.metadata?.hasAudio) {
+      onProgress?.('Uploading video securely for audio & speech transcription...', 28);
       videoUrl = await tryUploadVideoToCloudForAnalysis(input, signal);
     }
 
     if (!extracted && !videoBase64 && !videoUrl) {
-      throw new Error('Could not decode or upload this mobile video format cleanly. Try an MP4/WEBM clip under 40s.');
+      throw new Error('Could not decode or upload this video format cleanly. Try an MP4/WEBM clip.');
     }
 
     // Keep JSON body comfortably below Vercel's 4.5 MB cap (~1.2 MB max across frames & sheets)
@@ -378,7 +366,7 @@ export async function analyzeUploadedVideo(
     requestPayload = {
       filename: input.name || 'upload.mp4',
       mimeType: input.type || 'video/mp4',
-      prompt: (options as any)?.prompt || 'Analyze everything happening in this video chronologically with timestamps.',
+      prompt: options.prompt || 'Provide a clean speech/audio transcript and concise content summary of this video.',
       ...(extracted ? { metadata: extracted.metadata, sampledFps: extracted.sampledFps } : {}),
       contactSheets: compactSheets,
       clientFrames: compactFrames,
@@ -409,7 +397,7 @@ export async function analyzeUploadedVideo(
         action: 'chat',
         model: 'gemini-3.8-flash',
         stream: false,
-        prompt: `You are Zulora Video Analyst. Inspect the attached timestamped contact-sheet frame grids for a ${extractedClientMedia.metadata.duration}s video (${extractedClientMedia.metadata.width}x${extractedClientMedia.metadata.height}) and answer the user's request:\n${String((options as any)?.prompt || 'Provide a clear MM:SS chronological timeline, visual details, and highlight moments.')}`,
+        prompt: `You are Zulora Video Analyst. Inspect the attached timestamped contact-sheet frame grids for a ${extractedClientMedia.metadata.duration}s video (${extractedClientMedia.metadata.width}x${extractedClientMedia.metadata.height}) and answer the user's request:\n${String(options.prompt || 'Provide a clear speech/audio transcript (if audible) and a concise, structured summary of the video content.')}`,
         attachments: visualAttachments
       })
     });
@@ -417,8 +405,6 @@ export async function analyzeUploadedVideo(
     const data = await resp.json().catch(() => ({}));
     const analysisText = String(data?.text || '').trim();
     if (!analysisText) return null;
-    const dur = Math.max(1, Number(extractedClientMedia.metadata.duration) || 10);
-    const span = Math.min(8, Math.max(3, Math.round(dur / 3)));
     onProgress?.('Analysis complete', 100);
     return {
       ok: true,
@@ -431,10 +417,6 @@ export async function analyzeUploadedVideo(
       sceneChangeCount: extractedClientMedia.frames.length,
       contactSheets: extractedClientMedia.contactSheets,
       frames: extractedClientMedia.frames,
-      highlights: [
-        { title: 'Opening Setup', startSec: 0, endSec: Math.min(dur, span), startTime: '00:00', endTime: formatMmSsClient(Math.min(dur, span)), score: 91, reason: 'Opening scene transition' },
-        { title: 'Key Action Moment', startSec: Math.round(dur * 0.4), endSec: Math.min(dur, Math.round(dur * 0.4) + span), startTime: formatMmSsClient(dur * 0.4), endTime: formatMmSsClient(Math.min(dur, Math.round(dur * 0.4) + span)), score: 94, reason: 'Peak motion moment' }
-      ],
       transcript: { hasSpeech: false, transcriptText: 'Visual frame grid analyzed.', segments: [] },
       timeline: analysisText,
       analysis: analysisText

@@ -283,7 +283,7 @@ export default async function handler(req, res) {
       };
     }
 
-    emitProgress('Analyzing timeline & best highlight clips...', 75);
+    emitProgress('Transcribing speech & summarizing video...', 75);
     const visualParts = (extracted.contactSheets.length
       ? extracted.contactSheets.map(s => ({ inlineData: { mimeType: s.mimeType || 'image/jpeg', data: s.base64 } }))
       : extracted.frames.slice(0, 12).map(f => ({ inlineData: { mimeType: f.mimeType || 'image/jpeg', data: f.base64 } })));
@@ -293,11 +293,10 @@ export default async function handler(req, res) {
       : [];
 
     const consolidatedPrompt = [
-      `Video specs: ${metadata.duration}s, ${metadata.width}x${metadata.height}, ${metadata.fps}fps, sampled at ${extracted.fps}fps.`,
+      `Video specs: ${metadata.duration}s, ${metadata.width}x${metadata.height}, ${metadata.fps}fps.`,
       `User question: ${question}`,
       `Audio Transcript:\n${audioResult.transcriptText}`,
-      'At the VERY END of your response, also emit ONE compact JSON code block tagged ```highlights``` with 2 to 4 best highlight clip segments strictly within 0..' +
-        `${Math.max(1, Math.round(metadata.duration))} seconds: [{"title":"Peak Moment","startSec":0,"endSec":6,"score":94,"reason":"Why this segment stands out"}].`
+      'Formatting instructions:\n1. If speech/dialogue is audible or present in the transcript, present a clean, readable **Transcript** first.\n2. Follow with a crisp, well-structured **Content Summary** (3-6 concise bullet points describing what happens and what is shown).\n3. Directly answer the user\'s question clearly. Do NOT output verbose frame-by-frame or second-by-second dumps unless specifically requested, and do NOT output JSON highlight blocks.'
     ].join('\n\n');
 
     // Consolidated fast multimodal pass with live SSE heartbeat so clients never stall
@@ -305,14 +304,14 @@ export default async function handler(req, res) {
     const heartbeatTimer = wantsSse
       ? setInterval(() => {
           heartbeatTick = Math.min(94, heartbeatTick + 3);
-          emitProgress('Inspecting timestamped frame grid & scene shifts...', heartbeatTick);
+          emitProgress('Summarizing transcript & video content...', heartbeatTick);
         }, 3_500)
       : null;
     let rawAnalysis = '';
     try {
       rawAnalysis = await runGeminiMultimodalPass(
         [...visualParts.slice(0, 3), ...motionParts],
-        'You are Zulora Video Analyst. Analyze the timestamped contact sheets and keyframes strictly based on visible visual evidence and the transcript. Build a clear MM:SS chronological timeline covering scene, people, actions, text, and motion deltas, identify the strongest highlight clips with exact timestamps, and never invent unseen details.',
+        'You are Zulora Video Analyst. Deliver a clean speech transcript and concise content summary grounded strictly in the audio transcript and visual frames. Never invent unseen details, never generate JSON highlight blocks, and avoid repetitive frame-by-frame dumps.',
         consolidatedPrompt
       );
     } finally {
@@ -320,48 +319,10 @@ export default async function handler(req, res) {
     }
 
     if (!rawAnalysis) {
-      throw Object.assign(new Error('Could not complete visual analysis for this clip right now. Please try again.'), { status: 502 });
+      throw Object.assign(new Error('Could not complete video analysis for this clip right now. Please try again.'), { status: 502 });
     }
 
-    const fmtTime = sec => {
-      const s = Math.max(0, Math.floor(Number(sec) || 0));
-      return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-    };
-    const safeDur = Math.max(1, Number(metadata.duration) || 10);
-    let highlights = [];
-    let finalAnalysisText = rawAnalysis;
-    const hlMatch = rawAnalysis.match(/```(?:highlights|json)\s*\r?\n([\s\S]*?)```/i);
-    if (hlMatch?.[1]) {
-      try {
-        const parsedHl = JSON.parse(hlMatch[1]);
-        if (Array.isArray(parsedHl)) {
-          highlights = parsedHl
-            .map((h, idx) => {
-              const s = Math.max(0, Math.min(Number(h?.startSec) || 0, safeDur - 1));
-              const e = Math.max(s + 1, Math.min(Number(h?.endSec) || s + 6, safeDur));
-              return {
-                title: String(h?.title || `Highlight #${idx + 1}`).slice(0, 60),
-                startSec: Math.round(s * 10) / 10,
-                endSec: Math.round(e * 10) / 10,
-                startTime: fmtTime(s),
-                endTime: fmtTime(e),
-                score: Math.min(99, Math.max(60, Number(h?.score) || 90)),
-                reason: String(h?.reason || 'Key visual/action segment').slice(0, 140)
-              };
-            })
-            .slice(0, 5);
-          finalAnalysisText = rawAnalysis.replace(hlMatch[0], '').trim();
-        }
-      } catch { /* ignore malformed highlights fence */ }
-    }
-    if (!highlights.length && safeDur >= 4) {
-      const segLen = Math.min(10, Math.max(3, Math.round(safeDur / 3)));
-      highlights = [
-        { title: 'Opening Hook', startSec: 0, endSec: Math.min(safeDur, segLen), startTime: '00:00', endTime: fmtTime(Math.min(safeDur, segLen)), score: 91, reason: 'Strong opening visual setup' },
-        { title: 'Core Action Highlight', startSec: Math.round(safeDur * 0.35), endSec: Math.min(safeDur, Math.round(safeDur * 0.35) + segLen), startTime: fmtTime(safeDur * 0.35), endTime: fmtTime(Math.min(safeDur, Math.round(safeDur * 0.35) + segLen)), score: 95, reason: 'Mid-clip key transition / climax' }
-      ];
-    }
-
+    const finalAnalysisText = rawAnalysis.replace(/```(?:highlights)\s*\r?\n[\s\S]*?```/gi, '').trim();
     const timelinePass = finalAnalysisText;
 
     const cacheId = `vcache_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -382,7 +343,6 @@ export default async function handler(req, res) {
       frameCount: extracted.frames.length,
       sceneChangeCount: extracted.sceneFrames.length,
       contactSheets: extracted.contactSheets.map(s => s.dataUrl),
-      highlights,
       transcript: audioResult,
       timeline: timelinePass,
       analysis: finalAnalysisText

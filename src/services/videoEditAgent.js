@@ -383,7 +383,7 @@ export function render_overlay(captionChunks, videoInfo = {}, styleOption = '') 
  * @param {Function} onProgress
  * @returns {Promise<{ blob: Blob, url: string, filename: string, duration: number }>}
  */
-export async function composite_video(sourceFile, overlayHtml, videoInfo, onProgress, signal) {
+export async function composite_video(sourceFile, overlayHtml, videoInfo, onProgress, signal, captionChunks = []) {
   const width = videoInfo.width || 1080;
   const height = videoInfo.height || 1920;
   const duration = videoInfo.duration || 10;
@@ -521,15 +521,42 @@ export async function composite_video(sourceFile, overlayHtml, videoInfo, onProg
         }
 
         const t = currentFrame / fps;
-        // 1. Draw source video frame
-        ctx.drawImage(videoEl, 0, 0, width, height);
+        // 1. Draw source video frame fitted into canvas
+        const vw = videoEl.videoWidth || width;
+        const vh = videoEl.videoHeight || height;
+        const scale = Math.min(width / vw, height / vh);
+        const dw = vw * scale;
+        const dh = vh * scale;
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(videoEl, (width - dw) / 2, (height - dh) / 2, dw, dh);
 
-        // 2. Draw kinetic overlay
-        try {
-          iframe.contentWindow?.renderFrame?.(t);
-          ctx.drawImage(iframe.contentDocument.body, 0, 0, width, height);
-        } catch {
-          // Cross-origin fallback
+        // 2. Draw synchronized kinetic caption pill overlays directly onto canvas
+        const curTime = videoEl.currentTime || t;
+        const activeChunk = Array.isArray(captionChunks)
+          ? captionChunks.find(c => curTime >= (Number(c.startSec) || 0) && curTime <= (Number(c.endSec) || 0))
+          : null;
+        if (activeChunk?.text) {
+          const fontSize = Math.max(24, Math.round(width * 0.044));
+          ctx.save();
+          ctx.font = `800 ${fontSize}px Inter, system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          const text = String(activeChunk.text).trim();
+          const textWidth = Math.min(width * 0.84, ctx.measureText(text).width + 44);
+          const pillY = Math.round(height * 0.78);
+          const pillH = fontSize + 24;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+          ctx.beginPath();
+          if (typeof ctx.roundRect === 'function') {
+            ctx.roundRect((width - textWidth) / 2, pillY - pillH / 2, textWidth, pillH, 18);
+          } else {
+            ctx.rect((width - textWidth) / 2, pillY - pillH / 2, textWidth, pillH);
+          }
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(text, width / 2, pillY, width * 0.8);
+          ctx.restore();
         }
 
         currentFrame++;
@@ -594,8 +621,8 @@ export async function runFullVideoPipeline(file, userPrompt = '', onProgress, cu
   notify('Designing', 70, 'Overlay canvas ready');
 
   // 5. Composite video
-  notify('Rendering', 72, 'Compositing captions onto source video...');
-  const finalVideo = await composite_video(file, overlayHtml, videoInfo, onProgress, signal);
+  notify('Rendering', 72, 'Compositing captions onto your uploaded video...');
+  const finalVideo = await composite_video(file, overlayHtml, videoInfo, onProgress, signal, captionChunks);
   throwIfAborted();
 
   // 6. Save to Zulora Drive & Media Library

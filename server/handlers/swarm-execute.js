@@ -115,11 +115,23 @@ async function callGeminiSwarm({
 }) {
   const candidates = apiKeyPool.candidates('gemini', { includeCooling: true });
   const stream = typeof onChunk === 'function';
+  let carriedPartial = '';
+  let carriedPromptTokens = 0;
+  let carriedOutputTokens = 0;
 
   for (const model of modelCandidates) {
     for (const { key, index } of candidates) {
       if (signal?.aborted) throw new DOMException('Swarm stopped by user.', 'AbortError');
       const endpoint = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
+      const resumeMode = Boolean(carriedPartial.length > 0);
+      const turnContents = resumeMode
+        ? [
+            { role: 'user', parts: [{ text: userPrompt }] },
+            { role: 'model', parts: [{ text: carriedPartial }] },
+            { role: 'user', parts: [{ text: `Continue seamlessly from the exact cut-off point below without repeating any earlier text until completely finished:\n...${carriedPartial.slice(-3_500)}` }] }
+          ]
+        : [{ role: 'user', parts: [{ text: userPrompt }] }];
+      let attemptText = '';
       try {
         const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:${endpoint}`, {
           method: 'POST',
@@ -127,7 +139,7 @@ async function callGeminiSwarm({
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
           body: JSON.stringify({
             system_instruction: { parts: [{ text: systemPrompt }] },
-            contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+            contents: turnContents,
             generationConfig: { temperature: 0.5, maxOutputTokens }
           })
         });
@@ -141,7 +153,6 @@ async function callGeminiSwarm({
           continue;
         }
 
-        let fullText = '';
         let promptTokens = 0;
         let outputTokens = 0;
         let finishReason = '';
@@ -164,7 +175,8 @@ async function callGeminiSwarm({
                 const parsed = JSON.parse(raw);
                 const chunk = parsed.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
                 if (chunk) {
-                  fullText += chunk;
+                  attemptText += chunk;
+                  carriedPartial += chunk;
                   onChunk(chunk);
                 }
                 if (parsed.candidates?.[0]?.finishReason) {
@@ -180,22 +192,40 @@ async function callGeminiSwarm({
           }
         } else {
           const data = await resp.json();
-          fullText = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim() || '';
+          attemptText = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim() || '';
           finishReason = data.candidates?.[0]?.finishReason || '';
           promptTokens = Number(data.usageMetadata?.promptTokenCount || 0);
           outputTokens = Number(data.usageMetadata?.candidatesTokenCount || 0);
+          if (attemptText) carriedPartial = resumeMode ? `${carriedPartial}${attemptText}` : attemptText;
         }
 
-        if (!fullText) continue;
+        if (!attemptText && !carriedPartial) continue;
         apiKeyPool.succeeded('gemini', index);
         if (!promptTokens) promptTokens = Math.max(1, Math.ceil((systemPrompt.length + userPrompt.length) / 4));
-        if (!outputTokens) outputTokens = Math.max(1, Math.ceil(fullText.length / 4));
-        return { text: fullText, model, finishReason, promptTokens, outputTokens };
+        if (!outputTokens) outputTokens = Math.max(1, Math.ceil((attemptText || carriedPartial).length / 4));
+        return {
+          text: carriedPartial || attemptText,
+          model,
+          finishReason,
+          promptTokens: carriedPromptTokens + promptTokens,
+          outputTokens: carriedOutputTokens + outputTokens
+        };
       } catch (err) {
         if (err?.name === 'AbortError' && signal?.aborted) throw err;
+        carriedPromptTokens += Math.max(0, Math.ceil((systemPrompt.length + userPrompt.length) / 4));
+        carriedOutputTokens += Math.max(0, Math.ceil(attemptText.length / 4));
         apiKeyPool.failed('gemini', index);
       }
     }
+  }
+  if (carriedPartial.trim().length > 200) {
+    return {
+      text: carriedPartial,
+      model: modelCandidates[0] || 'gemini-3.8-flash',
+      finishReason: 'MAX_TOKENS',
+      promptTokens: carriedPromptTokens || Math.ceil((systemPrompt.length + userPrompt.length) / 4),
+      outputTokens: carriedOutputTokens || Math.ceil(carriedPartial.length / 4)
+    };
   }
   throw Object.assign(new Error('Swarm inference nodes are currently busy. Resume from checkpoint in a moment.'), { status: 503 });
 }
@@ -280,8 +310,13 @@ export default async function handler(req, res) {
   const domain = String(incomingCheckpoint?.domain || classifySwarmDomain(prompt));
   const squad = isPro ? ROSTER : ROSTER.filter(a => !a.proOnly);
   const fastPlannerModels = ['gemini-3.6-flash', 'gemini-3.5-flash-lite'];
-  const buildModelCandidates = isPro ? ['gemini-3.8-flash', 'gemini-3.6-flash'] : ['gemini-3.6-flash', 'gemini-3.5-flash-lite'];
-  const synthesisMaxTokens = isPro ? 32_768 : 16_384;
+  const requestedModel = String(body.model || '').toLowerCase();
+  const buildModelCandidates = isPro
+    ? (requestedModel.includes('3.8')
+        ? ['gemini-3.8-flash', 'gemini-4-hydrogen']
+        : ['gemini-4-hydrogen', 'gemini-3.8-flash'])
+    : ['gemini-3.6-flash', 'gemini-3.5-flash-lite'];
+  const synthesisMaxTokens = isPro ? 65_536 : 16_384;
 
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
@@ -465,7 +500,7 @@ export default async function handler(req, res) {
       const buildRes = await callGeminiSwarm({
         systemPrompt: isPartialResume
           ? `${ZULORA_GATEWAY_IDENTITY_PROMPT}\nYou are continuing an interrupted HTML5 document. Output ONLY the exact remaining continuation HTML/JS/CSS starting cleanly right after the ending shown by the user, finishing at </html>. Do NOT repeat earlier lines or wrap in markdown fences.`
-          : `${ZULORA_GATEWAY_IDENTITY_PROMPT}\nYou are Zulora's collaborative specialist build swarm. Output ONE complete, self-contained HTML5 document starting cleanly with <!DOCTYPE html> and ending cleanly with </html>. Concise comments, zero // TODO stubs, instant high craft.`,
+          : `${ZULORA_GATEWAY_IDENTITY_PROMPT}\nYou are Zulora's collaborative specialist build swarm. Output ONE complete, self-contained HTML5 document starting cleanly with <!DOCTYPE html> and ending cleanly with </html>. Make every 3D game, interactive 3D website, and animation mobile/Android-first (responsive viewport, touch/drag + keyboard controls, pixel-ratio capped WebGL/Canvas rendering, and clamped delta-time loop) with rich materials, crisp typography, zero // TODO stubs, and zero truncation.`,
         userPrompt: isPartialResume
           ? `ORIGINAL GOAL: ${prompt}\n\nCONTINUE SEAMLESSLY FROM EXACT TAIL BELOW UNTIL </html>:\n${artifactCode.slice(-3_500)}`
           : `PROJECT: ${prompt}\n\nBLUEPRINT:\n${blueprint}\n\nWEB CONTEXT:\n${researchSummary.slice(0, 700)}\n\nSPECIALIST SPECS: ${specialistSpecs}\n\nEmit the full working <!DOCTYPE html> build immediately.`,

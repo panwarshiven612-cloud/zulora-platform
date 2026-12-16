@@ -15,7 +15,12 @@ export default async function handler(req, res) {
   try {
     const uid = await verifyRequestUser(req);
     if (!uid) return reply(res, 401, { error: 'Sign in before submitting a payment UTR.' });
-    const result = await recordUtrAndActivate(uid, utr);
+    const result = await recordUtrAndActivate(uid, utr, {
+      plan: body?.plan,
+      amount: body?.amount,
+      email: body?.email,
+      mobileNumber: body?.mobileNumber,
+    });
     return reply(res, 200, result);
   } catch (error) {
     const status = error?.status || 503;

@@ -24,7 +24,7 @@ const SECTIONS = [
       'Do not generate or distribute malware, exploit kits, phishing material, fraud, harassment, hate speech, non-consensual imagery, or unlawful content.',
       'Do not attempt to probe, bypass authentication or quota controls, scrape services, automate bulk abuse, or interfere with cluster availability.',
       'Do not upload copyrighted media, private documents, or personal data belonging to others without proper authorization.',
-      'When connecting external accounts such as Google Workspace, you remain responsible for reviewing actions before sending, modifying, or deleting live data.'
+      'Users accessing Zulora AI through the Android / Google Play application or zulora.in web studio must comply with all local laws and platform safety standards.'
     ]
   },
   {
@@ -44,8 +44,8 @@ const SECTIONS = [
     id: 'plans',
     title: '4. Free vs. Pro Subscriptions, Usage Limits & Changes',
     paragraphs: [
-      'Zulora AI offers Free tier access alongside paid Pro / Ultra subscriptions and optional Ad-to-Pro rewards. Model access, daily allowances (such as Zulora 4 Hydrogen daily caps or 40s Free / 60s Pro video upload limits), and pricing may evolve over time.',
-      'Material updates to pricing, quotas, or these Terms will be reflected in-app or on zulora.in. Continued use after updated Terms take effect constitutes acceptance.'
+      'Zulora AI offers Free tier access alongside paid Pro / Ultra subscriptions and optional Ad-to-Pro rewards. Pro upgrade requests submitted via UPI/UTR or Google Play billing are verified before Pro status activation (30-day cycles). Model access, daily allowances (such as Zulora 4 Hydrogen daily caps or 40s Free / 60s Pro video upload limits), and pricing may evolve over time.',
+      'For billing verification, refunds for verified technical billing errors, or subscription inquiries on Web or Google Play Android, email zulora.help@gmail.com within 7 days of purchase. Material updates to pricing, quotas, or these Terms will be reflected in-app or on zulora.in.'
     ]
   },
   {
@@ -96,9 +96,11 @@ export default function TermsPage({ onNavigate }: TermsPageProps) {
           </a>
 
           <div className="flex items-center gap-3 text-xs font-semibold text-slate-600">
-            <a href="/privacy.html" className="hover:text-sky-600 transition-colors">Privacy Policy</a>
+            <a href="/privacy" onClick={e => { if (onNavigate) { e.preventDefault(); onNavigate('/privacy', false); } }} className="hover:text-sky-600 transition-colors">Privacy Policy</a>
             <span className="text-slate-300">·</span>
-            <a href="/dashboard" className="hover:text-sky-600 transition-colors">Workspace</a>
+            <a href="/about" onClick={e => { if (onNavigate) { e.preventDefault(); onNavigate('/about', false); } }} className="hover:text-sky-600 transition-colors">About</a>
+            <span className="text-slate-300">·</span>
+            <a href="/dashboard" onClick={e => { if (onNavigate) { e.preventDefault(); onNavigate('/dashboard', false); } }} className="hover:text-sky-600 transition-colors">Workspace</a>
           </div>
         </div>
 
@@ -166,8 +168,9 @@ export default function TermsPage({ onNavigate }: TermsPageProps) {
         <footer className="mt-8 flex flex-wrap items-center justify-center gap-4 border-t border-sky-200/60 pt-6 text-xs text-slate-500">
           <span>© {new Date().getFullYear()} Zulora AI · Shiven Panwar</span>
           <a href="/" onClick={handleBack} className="hover:text-sky-600">Home</a>
-          <a href="/privacy.html" className="hover:text-sky-600">Privacy Policy</a>
-          <a href="/dashboard" className="hover:text-sky-600">AI Workspace</a>
+          <a href="/privacy" onClick={e => { if (onNavigate) { e.preventDefault(); onNavigate('/privacy', false); } }} className="hover:text-sky-600">Privacy Policy</a>
+          <a href="/about" onClick={e => { if (onNavigate) { e.preventDefault(); onNavigate('/about', false); } }} className="hover:text-sky-600">About</a>
+          <a href="/dashboard" onClick={e => { if (onNavigate) { e.preventDefault(); onNavigate('/dashboard', false); } }} className="hover:text-sky-600">AI Workspace</a>
         </footer>
       </div>
     </div>

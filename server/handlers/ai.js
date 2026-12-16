@@ -580,7 +580,7 @@ async function registerPromptAttempt(uid, estimatedTokens = 9_000, allowOverage 
 
 export async function verifyRequestUser(req) { return verifyUser(req); }
 
-export async function recordUtrAndActivate(uid, utr) {
+export async function recordUtrAndActivate(uid, utr, meta = {}) {
   const adminToken = await firestoreAccessToken();
   const now = Date.now();
   const { profile, error } = await readUsageProfile(uid, adminToken);
@@ -591,11 +591,11 @@ export async function recordUtrAndActivate(uid, utr) {
     activePlan.status = 409;
     throw activePlan;
   }
-  if (existingTier.some(value => value.includes('pro'))) {
-    const activePlan = new Error('Your Pro plan is already active.');
-    activePlan.status = 409;
-    throw activePlan;
-  }
+  const requestedPlan = String(meta?.plan || 'pro').toLowerCase().includes('ultra') ? 'ultra' : 'pro';
+  const amount = Number(meta?.amount) || (requestedPlan === 'ultra' ? 599 : 299);
+  const email = String(meta?.email || profile?.email || '');
+  const mobileNumber = String(meta?.mobileNumber || '');
+
   const paymentDoc = `${firestoreRoot()}/payments/utr_logs/entries/${encodeURIComponent(utr)}`;
   const paymentParent = `${firestoreRoot()}/payments/utr_logs`;
   const writes = [
@@ -605,18 +605,17 @@ export async function recordUtrAndActivate(uid, utr) {
     },
     {
       update: { name: paymentDoc, fields: {
-        uid: { stringValue: uid }, utr: { stringValue: utr }, planTier: { stringValue: 'pro' },
-        status: { stringValue: 'activated' }, submittedAt: { integerValue: String(now) },
+        uid: { stringValue: uid },
+        utr: { stringValue: utr },
+        planTier: { stringValue: requestedPlan },
+        amount: { integerValue: String(amount) },
+        email: { stringValue: email },
+        mobileNumber: { stringValue: mobileNumber },
+        status: { stringValue: 'pending' },
+        submittedAt: { integerValue: String(now) },
         verificationMethod: { stringValue: 'upi-utr-submission' }
       } },
       currentDocument: { exists: false }
-    },
-    {
-      update: { name: firestoreDoc(uid), fields: {
-        planTier: { stringValue: 'pro' }, tier: { stringValue: 'pro' }, isPro: { booleanValue: true },
-        proActivatedAt: { integerValue: String(now) }, paymentUtr: { stringValue: utr }
-      } },
-      updateMask: { fieldPaths: ['planTier', 'tier', 'isPro', 'proActivatedAt', 'paymentUtr'] }
     }
   ];
   const commit = await fetchWithTimeout(`${firestoreRoot()}:commit`, {
@@ -629,9 +628,9 @@ export async function recordUtrAndActivate(uid, utr) {
       duplicate.status = 409;
       throw duplicate;
     }
-    throw new Error('Could not record the UTR or activate the plan.');
+    throw new Error('Could not record the Pro upgrade request.');
   }
-  return { activated: true, planTier: 'pro', submittedAt: now };
+  return { activated: false, pending: true, planTier: requestedPlan, submittedAt: now };
 }
 
 export async function getTokenUsageStatus(uid) {
@@ -889,9 +888,13 @@ async function tryGemini(messages, options = {}) {
   const maxOutputTokens = options.maxTokens || (isHeavy ? CODE_GENERATION_MAX_TOKENS : 16_384);
 
   let sawModelNotFound = false;
+  let partialTextCarried = '';
+  let carriedUsage = null;
+  let lastSuccessfulIndex = 0;
   for (const { key, index } of keys) {
     const startedAt = Date.now();
-    let totalAccumulatedText = '';
+    let totalAccumulatedText = partialTextCarried;
+    const isKeyResume = Boolean(partialTextCarried.length > 0);
     const turnStreamState = options.streamState || { sent: false };
     try {
       const endpoint = options.stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
@@ -909,7 +912,15 @@ async function tryGemini(messages, options = {}) {
         return { response, localStreamState };
       };
 
-      const { response } = await invokeGeminiTurn(baseContents, false);
+      const initialContents = isKeyResume
+        ? [
+            ...baseContents,
+            { role: 'model', parts: [{ text: partialTextCarried }] },
+            { role: 'user', parts: [{ text: `Continue seamlessly from the exact cut-off point below without repeating any earlier text until completely finished:\n...${partialTextCarried.slice(-3_500)}` }] }
+          ]
+        : baseContents;
+
+      const { response } = await invokeGeminiTurn(initialContents, isKeyResume);
       if (response.ok) {
         options.onProvider?.('Zulora AI', model);
         let data;
@@ -922,6 +933,9 @@ async function tryGemini(messages, options = {}) {
             response,
             event => event.candidates?.[0]?.content?.parts?.map(part => part.text || '').join(''),
             token => {
+              totalAccumulatedText += token;
+              partialTextCarried = totalAccumulatedText;
+              lastSuccessfulIndex = index;
               turnStreamState.sent = true;
               options.onToken?.(token);
             },
@@ -932,14 +946,17 @@ async function tryGemini(messages, options = {}) {
             { firstTokenTimeoutMs, chunkTimeoutMs: 35_000 }
           );
           data = { usageMetadata, candidates: [{ groundingMetadata, finishReason }] };
+          if (!totalAccumulatedText && text) totalAccumulatedText = text;
         } else {
           data = await response.json();
           text = data.candidates?.[0]?.content?.parts?.map(part => part.text || '').join('').trim();
           finishReason = data.candidates?.[0]?.finishReason || '';
+          totalAccumulatedText = isKeyResume ? `${partialTextCarried}${text}` : text;
         }
 
-        totalAccumulatedText = text || '';
-        let latestUsage = data.usageMetadata || null;
+        partialTextCarried = totalAccumulatedText || partialTextCarried;
+        let latestUsage = sumGeminiUsage(carriedUsage, data.usageMetadata) || data.usageMetadata || carriedUsage;
+        carriedUsage = latestUsage;
         const grounding = data.candidates?.[0]?.groundingMetadata || {};
         const chunks = grounding.groundingChunks || [];
         const sources = chunks.map(chunk => chunk.web && ({ title: chunk.web.title || chunk.web.uri, url: chunk.web.uri })).filter(Boolean);
@@ -965,6 +982,8 @@ async function tryGemini(messages, options = {}) {
                 contRes,
                 event => event.candidates?.[0]?.content?.parts?.map(part => part.text || '').join(''),
                 token => {
+                  totalAccumulatedText += token;
+                  partialTextCarried = totalAccumulatedText;
                   turnStreamState.sent = true;
                   options.onToken?.(token);
                 },
@@ -975,14 +994,18 @@ async function tryGemini(messages, options = {}) {
                 { firstTokenTimeoutMs, chunkTimeoutMs: 35_000 }
               );
               if (contUsage) latestUsage = sumGeminiUsage(latestUsage, contUsage);
+              if (contText && !totalAccumulatedText.endsWith(contText)) totalAccumulatedText += contText;
             } else {
               const contData = await contRes.json();
               contText = contData.candidates?.[0]?.content?.parts?.map(part => part.text || '').join('') || '';
               contFinish = contData.candidates?.[0]?.finishReason || '';
               if (contData.usageMetadata) latestUsage = sumGeminiUsage(latestUsage, contData.usageMetadata);
+              if (!contText) break;
+              totalAccumulatedText += contText;
             }
+            partialTextCarried = totalAccumulatedText;
+            carriedUsage = latestUsage;
             if (!contText) break;
-            totalAccumulatedText += contText;
             finishReason = contFinish;
           } catch {
             break;
@@ -1013,15 +1036,25 @@ async function tryGemini(messages, options = {}) {
       } else apiKeyPool.advance('gemini', index);
     } catch (error) {
       if (options.signal?.aborted) throw error;
-      console.warn(`Google Gemini (${model}) text request failed:`, error.message);
+      console.warn(`Google Gemini (${model}) text request failed on Key #${index + 1}:`, error.message);
       apiKeyPool.failed('gemini', index);
-      if (options.stream && turnStreamState.sent && totalAccumulatedText.trim().length > 80) {
-        return { text: totalAccumulatedText, provider: `Zulora Engine (Node #${index + 1})`, model };
+      if (totalAccumulatedText.trim().length > partialTextCarried.trim().length) {
+        partialTextCarried = totalAccumulatedText;
       }
-      if (options.stream && turnStreamState.sent && totalAccumulatedText.trim().length === 0) {
+      // Continue loop to rotate to the next available Gemini API key & resume from partialTextCarried
+      if (options.stream && turnStreamState.sent && partialTextCarried.trim().length === 0) {
         turnStreamState.sent = false;
       }
     }
+  }
+  if (partialTextCarried.trim().length > 40) {
+    const inChars = messages.reduce((sum, m) => sum + String(m?.content || '').length, 0) + (parts.length * 1024);
+    return {
+      text: partialTextCarried,
+      tokenUsage: normalizeTokenUsage(carriedUsage, inChars, partialTextCarried.length),
+      provider: `Zulora Engine (Key #${lastSuccessfulIndex + 1})`,
+      model
+    };
   }
   return null;
 }
@@ -1073,15 +1106,15 @@ async function enforceHydrogenDailyQuota(uid) {
 
 async function tryGeminiWithModelFallback(messages, options = {}) {
   const preferredModel = options.model || GEMINI_FLASH_MODEL;
-  const fallbackList = options.strictModel
-    ? (preferredModel === 'gemini-4-hydrogen'
-        ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash']
-        : preferredModel === 'gemini-3.8-flash'
-          ? ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']
-          : preferredModel === 'gemini-3.6-flash'
-            ? ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
-            : [preferredModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite'])
-    : [...new Set([preferredModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite'])];
+  const fallbackList = preferredModel === 'gemini-4-hydrogen'
+    ? ['gemini-4-hydrogen', 'gemini-3.8-flash']
+    : preferredModel === 'gemini-3.8-flash'
+      ? ['gemini-3.8-flash', 'gemini-4-hydrogen']
+      : preferredModel === 'gemini-3.6-flash'
+        ? ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
+        : options.strictModel
+          ? [preferredModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
+          : [...new Set([preferredModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite'])];
 
   // Pass 1: Rotate across all healthy & cooling keys (7+ keys) on the exact selected model
   const primaryResult = await tryGemini(messages, {

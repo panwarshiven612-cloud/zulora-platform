@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { doc, onSnapshot } from 'firebase/firestore';
 import { authService } from '../services/authService';
 import { firestoreService, TIERS } from '../services/firestoreService';
 import { rateLimiter } from '../services/rateLimiter';
@@ -29,8 +30,8 @@ const SAFE_AUTH_CONTEXT = {
   setIsPricingModalOpen: noop
 };
 const AuthContext = createContext(SAFE_AUTH_CONTEXT);
-const PROFILE_TIMEOUT_MS = 8_000;
-const AUTH_BOOTSTRAP_TIMEOUT_MS = 12_000;
+const PROFILE_TIMEOUT_MS = 4_500;
+const AUTH_BOOTSTRAP_TIMEOUT_MS = 4_500;
 const TOKEN_WINDOW_MS = 4 * 60 * 60 * 1000;
 const LIGHT_THEME_MIGRATION_KEY = 'zulora_light_workspace_migrated_v1';
 const FALLBACK_AVATAR = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#6366f1"/></linearGradient></defs><rect width="64" height="64" rx="18" fill="url(#g)"/><circle cx="32" cy="25" r="11" fill="#eaf7ff"/><path d="M12 58c2-13 9-20 20-20s18 7 20 20" fill="#eaf7ff"/></svg>')}`;
@@ -157,7 +158,18 @@ export const AuthProvider = ({ children }) => {
         return hydratePersistentUsage(uid, completeProfile(profile, fallback));
       })(), PROFILE_TIMEOUT_MS, 'User profile loading');
       const safeProfile = completeProfile(hydrated, fallback);
-      setUserProfile(safeProfile);
+      setUserProfile(previous => {
+        if (!previous || previous.uid !== uid) return safeProfile;
+        const prevTokens = Number(previous.usage?.tokenUsed) || 0;
+        const nextTokens = Number(safeProfile.usage?.tokenUsed) || 0;
+        return {
+          ...safeProfile,
+          usage: {
+            ...(safeProfile.usage || {}),
+            tokenUsed: Math.max(prevTokens, nextTokens)
+          }
+        };
+      });
       return safeProfile;
     } catch (error) {
       console.warn('Using a local fallback profile:', error);
@@ -276,24 +288,29 @@ export const AuthProvider = ({ children }) => {
       .then(async user => {
         if (user && active) {
           redirectUser = user;
-          if (latestUid !== user.uid || !profileLoads.has(user.uid)) await applyUser(user);
+          if (latestUid !== user.uid || !profileLoads.has(user.uid)) void applyUser(user);
         }
       })
       .catch(error => {
         console.warn('Could not complete Google sign-in redirect:', error);
       });
 
+    // Never block app shell behind a multi-second profile waterfall once initialAuth fires
+    let resolvedUidForSnapshot = null;
     const finishBootstrap = async () => {
       try {
-        await Promise.all([
-          withTimeout(initialAuth, AUTH_BOOTSTRAP_TIMEOUT_MS, 'Firebase auth initialization'),
-          redirectResult
-        ]);
-        const resolvedUser = redirectUser || authStateUser;
-        if (active && resolvedUser?.uid) await loadProfile(resolvedUser);
+        const authUser = await withTimeout(initialAuth, AUTH_BOOTSTRAP_TIMEOUT_MS, 'Firebase auth initialization');
+        const resolvedUser = redirectUser || authUser || authStateUser;
+        if (active) {
+          bootstrapFinished = true;
+          setLoading(false);
+        }
+        if (active && resolvedUser?.uid) {
+          resolvedUidForSnapshot = resolvedUser.uid;
+          void loadProfile(resolvedUser);
+        }
       } catch (error) {
         console.warn('Firebase auth initialization did not finish normally:', error);
-      } finally {
         if (active) {
           bootstrapFinished = true;
           setLoading(false);
@@ -305,6 +322,7 @@ export const AuthProvider = ({ children }) => {
     return () => {
       active = false;
       unsubscribe();
+      void resolvedUidForSnapshot;
     };
   }, []);
 
@@ -353,7 +371,37 @@ export const AuthProvider = ({ children }) => {
       catch { /* ignore malformed tab-local profile data */ }
     };
     window.addEventListener('storage', syncFromStorage);
-    return () => window.removeEventListener('storage', syncFromStorage);
+
+    // Live Firestore snapshot so Admin Pro approval & token updates appear immediately without reload
+    const userDocRef = doc(db, 'users', currentUser.uid);
+    const unsubscribeDoc = onSnapshot(
+      userDocRef,
+      snap => {
+        if (!snap.exists()) return;
+        const remote = snap.data() || {};
+        setUserProfile(previous => {
+          const base = previous || createFallbackProfile(currentUser.uid, currentUser);
+          const merged = {
+            ...base,
+            ...remote,
+            uid: currentUser.uid,
+            usage: {
+              ...(base.usage || {}),
+              ...(remote.usage || {}),
+              tokenUsed: Math.max(Number(base.usage?.tokenUsed) || 0, Number(remote.usage?.tokenUsed) || 0)
+            }
+          };
+          return merged;
+        });
+        window.dispatchEvent(new CustomEvent('zulora-usage-updated'));
+      },
+      () => { /* ignore transient offline errors */ }
+    );
+
+    return () => {
+      window.removeEventListener('storage', syncFromStorage);
+      unsubscribeDoc();
+    };
   }, [currentUser?.uid]);
 
   const storedTier = userProfile?.planTier || userProfile?.tier || TIERS.FREE;
