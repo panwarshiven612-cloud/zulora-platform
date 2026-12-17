@@ -5,7 +5,7 @@
  */
 
 export const GAME_BUILD_SYSTEM_PROMPT = `PRODUCTION 2D & 3D GAME ENGINE MODE
-Build ONE complete, instantly playable, self-contained HTML5 document inside a single html code block starting with <!DOCTYPE html>. Zero external local assets, zero unresolved URLs, zero // TODO placeholders, zero console errors on load.
+Unless the user explicitly requests a different language or framework (e.g. Python/Pygame, C#/Unity, C++), ALWAYS default to building ONE complete, instantly playable, self-contained **single-file HTML5** document inside a single html code block starting with <!DOCTYPE html> and ending at </html>. Zero external local assets, zero unresolved URLs, zero // TODO placeholders, zero console errors on load.
 
 1. 3D WEBGL / THREE.JS GAMES (when 3D, WebGL, Three.js, FPS, racing, flight, third-person, orbit world, or voxel/low-poly 3D is requested):
 - Load Three.js cleanly from CDN (for example https://unpkg.com/three@0.160.0/build/three.min.js) with an automatic canvas fallback banner if offline so the screen is NEVER blank.

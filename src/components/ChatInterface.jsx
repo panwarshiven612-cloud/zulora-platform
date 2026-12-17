@@ -56,7 +56,6 @@ import {
   Cloud,
   Zap,
   Crown,
-  BookOpen,
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { doc, setDoc } from 'firebase/firestore';
@@ -97,7 +96,6 @@ import { analyzeUploadedVideo, buildVideoContextSummary, MAX_INLINE_VIDEO_BYTES 
 import { formatZuloraModelDisplay } from '../lib/ai/models';
 import { WeatherSummaryCard, ProductShowcaseGrid, StructuredCalloutCard, BentoGridCards } from './chat/RichAnswerBlocks';
 import VideoContactGridDrawer from './video/VideoContactGridDrawer';
-import DocsDrawer from './chat/DocsDrawer';
 import RemindersDrawer from './chat/RemindersDrawer';
 import ZuloraDriveModal from './drive/ZuloraDriveModal';
 import ZuloraLogo from './ZuloraLogo';
@@ -553,7 +551,7 @@ const TypingIndicator = () => (
 /* ============================================================
    MESSAGE BUBBLE
    ============================================================ */
-const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onOpenSwarmSandbox, onOpenContactGrid, onOpenDocs, onReconnect, onSwitchModel, onOpenPricing, onSendOptionAnswer, onResumeChatCheckpoint, onExportPdf }) => {
+const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onOpenSwarmSandbox, onOpenContactGrid, onReconnect, onSwitchModel, onOpenPricing, onSendOptionAnswer, onResumeChatCheckpoint, onExportPdf }) => {
   const isUser = message.role === 'user';
   const timestamp = message.timestamp
     ? new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -918,17 +916,6 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
             >
               <FileText className="w-3.5 h-3.5" />
             </button>
-            {onOpenDocs && String(message.content || '').length > 420 && (
-              <button
-                type="button"
-                onClick={() => onOpenDocs(message, promptContext)}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40 transition-all"
-                title="Open in Zulora Docs View (outline, PDF/DOCX export, save to Projects)"
-              >
-                <BookOpen className="w-3.5 h-3.5" />
-                <span>Docs View</span>
-              </button>
-            )}
             <button className="p-1.5 rounded-lg text-slate-400 hover:text-green-500 hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-all" title="Good response">
               <ThumbsUp className="w-3.5 h-3.5" />
             </button>
@@ -1028,8 +1015,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   const [driveOpen, setDriveOpen] = useState(false);
   const [contactGridModal, setContactGridModal] = useState(null);
   const [savingChatDrive, setSavingChatDrive] = useState(false);
-  const [docsMode, setDocsMode] = useState(false);
-  const [docsDrawerState, setDocsDrawerState] = useState({ open: false, title: '', content: '', model: '' });
   const lastPersistedVideoUrlRef = useRef('');
   const lastPersistedImageUrlRef = useRef('');
 
@@ -1319,16 +1304,16 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
 
   useEffect(() => {
     skipModelPreferenceWriteRef.current = true;
-    const stored = readStoredModelPreference(modelPreferenceKey) || readStoredModelPreference('zulora_chat_model_preference') || 'auto';
+    const stored = readStoredModelPreference(modelPreferenceKey) || readStoredModelPreference('zulora_chat_model_preference');
     const sessionModel = activeSession?.modelPreference || activeSession?.model;
-    if (stored && stored !== 'auto') {
+    if (stored) {
       setModelPreference(stored);
       return;
     }
-    if (typeof sessionModel === 'string' && sessionModel.trim() && sessionModel !== 'auto') {
+    if (typeof sessionModel === 'string' && sessionModel.trim()) {
       setModelPreference(sessionModel);
     } else {
-      setModelPreference(stored || 'auto');
+      setModelPreference('auto');
     }
   }, [activeSession?.id, modelPreferenceKey]);
 
@@ -2515,11 +2500,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         return;
       }
 
-      const wantsDocsFormat = docsMode || /\b(?:prd|architecture\s+(?:doc|plan|spec)|technical\s+spec|whitepaper|project\s+plan|documentation|handbook|design\s+doc)\b/i.test(basePrompt);
-      if (wantsDocsFormat && !simpleQuery) {
-        fullPrompt += `\n\n[DOCS VIEW STRUCTURE DIRECTIVE]\nPresent this complex response as an authoritative, clean Claude-style technical document with clear hierarchical H1/H2/H3 Markdown headings, concise Executive Summary, structured tables/bullet specifications, implementation checklist, and actionable next steps.`;
-      }
-
       if (searchIntent.shouldSearch) {
         pushThinkingStep(
           searchIntent.urls?.length ? 'Reading source pages...' : 'Searching live web via Tavily & Serper...',
@@ -2751,15 +2731,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         }).catch(err => console.warn('[Notifications] Background push failed:', err));
       }
 
-      if (wantsDocsFormat && responseText.length > 420 && isRequestCurrent()) {
-        setDocsDrawerState({
-          open: true,
-          title: sessionTitle || basePrompt.slice(0, 64),
-          content: responseText,
-          model: aiMsg.model
-        });
-      }
-
       const estimatedTokens = Math.max(256, Math.ceil((Math.min(fullPrompt.length, 24000) + String(result.text || '').length) / 4));
       const processedTokens = Number(result.tokenUsage?.totalTokens || result.usage?.processedTokens) || estimatedTokens;
       if (result.provider !== 'Zulora Resilient Fallback') {
@@ -2989,14 +2960,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
                       attachmentPreviews={messageMedia.get(msg.id) || []}
                       exportArtifacts={exportArtifactsMap.get(msg.id) || []}
                       onOpenBuilder={setBuilderArtifact}
-                      onOpenDocs={(msgObj, titlePrompt) => {
-                        setDocsDrawerState({
-                          open: true,
-                          title: (titlePrompt && titlePrompt.slice(0, 64)) || sessionTitle || 'Zulora Technical Doc',
-                          content: msgObj.content || '',
-                          model: msgObj.model || 'Zulora AI'
-                        });
-                      }}
                       onOpenContactGrid={msgObj => {
                         setContactGridModal({
                           open: true,
@@ -3114,8 +3077,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           swarmMode={swarmMode}
           onToggleSwarmMode={() => setSwarmMode(value => !value)}
           swarmBadgeLabel={(isPro || userProfile?.isPro || /pro|ultra/i.test(String(userProfile?.planTier || userProfile?.tier || ''))) ? '15x PRO' : `${swarmQuota.remaining}/5`}
-          docsMode={docsMode}
-          onToggleDocsMode={() => setDocsMode(value => !value)}
           onOpenReminders={() => setRemindersOpen(true)}
           onOpenDrive={() => setDriveOpen(true)}
         />
@@ -3203,14 +3164,6 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         fps={contactGridModal?.fps}
         frames={contactGridModal?.frames || []}
         contactSheets={contactGridModal?.contactSheets || []}
-      />
-      <DocsDrawer
-        isOpen={docsDrawerState.open}
-        onClose={() => setDocsDrawerState(prev => ({ ...prev, open: false }))}
-        title={docsDrawerState.title}
-        content={docsDrawerState.content}
-        model={docsDrawerState.model}
-        uid={currentUser?.uid}
       />
     </div>
   );

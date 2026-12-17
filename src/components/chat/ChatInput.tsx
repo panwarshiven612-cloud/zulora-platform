@@ -11,7 +11,6 @@ import {
   Layers,
   X,
   FileText,
-  BookOpen,
   AlarmClock,
   Cloud
 } from 'lucide-react';
@@ -60,8 +59,6 @@ export interface ChatInputProps {
   swarmMode?: boolean;
   onToggleSwarmMode?: () => void;
   swarmBadgeLabel?: string;
-  docsMode?: boolean;
-  onToggleDocsMode?: () => void;
   onOpenReminders?: () => void;
 }
 
@@ -103,8 +100,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   swarmMode = false,
   onToggleSwarmMode,
   swarmBadgeLabel = '5/5',
-  docsMode = false,
-  onToggleDocsMode,
   onOpenReminders
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -292,13 +287,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           onChange={(e) => setPrompt?.(e.target.value)}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
-          placeholder={
-            swarmMode
-              ? 'Describe a complex website, 3D game, app, or animation for Zulora Swarm...'
-              : docsMode
-                ? 'Describe the architecture spec, PRD, technical guide, or research doc to draft...'
-                : 'Ask Zulora AI anything...'
-          }
+          placeholder={swarmMode ? 'Describe a complex website, 3D game, app, or animation for Zulora Swarm...' : 'Ask Zulora AI anything...'}
           rows={1}
           aria-label="Message Zulora AI"
           onFocus={() => {
@@ -368,24 +357,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               }`}>
                 {swarmBadgeLabel}
               </span>
-            </button>
-          )}
-
-          {/* 2c. Docs View Mode Toggle for complex documents */}
-          {onToggleDocsMode && (
-            <button
-              type="button"
-              onClick={onToggleDocsMode}
-              title={docsMode ? 'Docs Mode active — output opens cleanly in Docs View' : 'Docs View — format complex specs, PRDs & guides cleanly'}
-              aria-pressed={docsMode}
-              className={`h-8 px-2 sm:h-8.5 sm:px-2.5 shrink-0 flex items-center justify-center gap-1 rounded-xl border text-[11px] font-bold transition-all touch-manipulation ${
-                docsMode
-                  ? 'border-indigo-400 bg-indigo-50 text-indigo-700 dark:border-indigo-500 dark:bg-indigo-950/50 dark:text-indigo-300 shadow-xs'
-                  : 'border-slate-200/80 dark:border-slate-700/60 text-slate-600 dark:text-slate-300 hover:border-sky-300 hover:bg-sky-50/70 dark:hover:bg-slate-800/60'
-              }`}
-            >
-              <BookOpen className={`h-3.5 w-3.5 shrink-0 ${docsMode ? 'text-indigo-500' : ''}`} />
-              <span className="hidden sm:inline">Docs</span>
             </button>
           )}
 

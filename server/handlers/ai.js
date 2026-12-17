@@ -699,6 +699,7 @@ async function readProviderEventStream(
   const decoder = new TextDecoder();
   let buffer = '';
   let output = '';
+  let activitySeen = false;
   const consume = frame => {
     const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:'))
       .map(line => line.slice(5).trim()).join('\n');
@@ -709,6 +710,7 @@ async function readProviderEventStream(
     } catch {
       return; // Skip malformed or partial SSE line without killing the stream
     }
+    activitySeen = true;
     if (event.usageMetadata || event.usage) onUsage?.(event.usageMetadata || event.usage);
     const candidate = event.candidates?.[0];
     if (candidate?.groundingMetadata) onGrounding?.(candidate.groundingMetadata);
@@ -728,7 +730,7 @@ async function readProviderEventStream(
       return await Promise.race([
         reader.read(),
         new Promise((_, reject) => {
-          const timeoutMs = streamState.sent ? chunkTimeoutMs : firstTokenTimeoutMs;
+          const timeoutMs = (streamState.sent || activitySeen) ? chunkTimeoutMs : firstTokenTimeoutMs;
           timer = setTimeout(() => reject(new Error('The model stream timed out waiting for response data.')), timeoutMs);
         })
       ]);
@@ -895,22 +897,23 @@ async function tryGemini(messages, options = {}) {
   let lastSuccessfulIndex = 0;
   const extractGeminiPartText = partsList => {
     const arr = Array.isArray(partsList) ? partsList : [];
-    const nonThought = arr.filter(part => !part?.thought).map(part => part?.text || '').join('');
-    return nonThought || arr.map(part => part?.text || '').join('');
+    return arr.filter(part => !part?.thought && typeof part?.text === 'string').map(part => part.text).join('');
   };
   for (let candidatePos = 0; candidatePos < keys.length; candidatePos += 1) {
     const { key, index } = keys[candidatePos];
     const startedAt = Date.now();
     let totalAccumulatedText = partialTextCarried;
+    let attemptVisibleText = '';
     let attemptUsageSnapshot = null;
     const isKeyResume = Boolean(partialTextCarried.length > 0);
     const turnStreamState = options.streamState || { sent: false };
     try {
       if (candidatePos > 0) {
+        const displayModelLabel = model === 'gemini-4-hydrogen' ? 'Zulora 4 Hydrogen' : model === 'gemini-3.8-flash' ? 'Zulora 3.8 Flash' : model === 'gemini-3.6-flash' ? 'Zulora 3.6 Flash' : model;
         options.onProgress?.({
           label: isKeyResume
-            ? `Rotating to Key #${index + 1} (${model}) & resuming from checkpoint...`
-            : `Switching to backup Key #${index + 1} (${model})...`,
+            ? `Rotating to Key #${index + 1} (${displayModelLabel}) & resuming from checkpoint...`
+            : `Switching to backup Key #${index + 1} (${displayModelLabel})...`,
           status: 'running',
           detail: isKeyResume ? `${partialTextCarried.length.toLocaleString()} chars preserved` : undefined
         });
@@ -951,6 +954,7 @@ async function tryGemini(messages, options = {}) {
             response,
             event => extractGeminiPartText(event.candidates?.[0]?.content?.parts),
             token => {
+              attemptVisibleText += token;
               totalAccumulatedText += token;
               partialTextCarried = totalAccumulatedText;
               lastSuccessfulIndex = index;
@@ -967,12 +971,22 @@ async function tryGemini(messages, options = {}) {
             { firstTokenTimeoutMs, chunkTimeoutMs: streamTimeoutMs }
           );
           data = { usageMetadata, candidates: [{ groundingMetadata, finishReason }] };
-          if (!totalAccumulatedText && text) totalAccumulatedText = text;
+          if (!attemptVisibleText && text) {
+            attemptVisibleText = text;
+            totalAccumulatedText = isKeyResume ? `${partialTextCarried}${text}` : text;
+          }
         } else {
           data = await response.json();
           text = extractGeminiPartText(data.candidates?.[0]?.content?.parts).trim();
+          attemptVisibleText = text;
           finishReason = data.candidates?.[0]?.finishReason || '';
           totalAccumulatedText = isKeyResume ? `${partialTextCarried}${text}` : text;
+        }
+
+        if (!attemptVisibleText.trim() && !isKeyResume) {
+          console.warn(`Google Gemini (${model}) returned empty output text on Key #${index + 1}; rotating to next key.`);
+          apiKeyPool.failed('gemini', index);
+          continue;
         }
 
         partialTextCarried = totalAccumulatedText || partialTextCarried;
@@ -1038,7 +1052,7 @@ async function tryGemini(messages, options = {}) {
           }
         }
 
-        if (totalAccumulatedText || (options.stream && turnStreamState.sent)) {
+        if (totalAccumulatedText.trim().length > 0) {
           apiKeyPool.succeeded('gemini', index, Date.now() - startedAt);
           const inChars = messages.reduce((sum, m) => sum + String(m?.content || '').length, 0) + (parts.length * 1024);
           return {
@@ -1136,14 +1150,14 @@ async function enforceHydrogenDailyQuota(uid) {
 async function tryGeminiWithModelFallback(messages, options = {}) {
   const preferredModel = options.model || GEMINI_FLASH_MODEL;
   const fallbackList = preferredModel === 'gemini-4-hydrogen'
-    ? ['gemini-4-hydrogen', 'gemini-3.8-flash']
+    ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash']
     : preferredModel === 'gemini-3.8-flash'
-      ? ['gemini-3.8-flash', 'gemini-4-hydrogen']
+      ? ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.6-flash']
       : preferredModel === 'gemini-3.6-flash'
         ? ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
         : options.strictModel
-          ? [preferredModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
-          : [...new Set([preferredModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite'])];
+          ? [preferredModel, 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']
+          : [...new Set([preferredModel, 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'])];
 
   // Pass 1: Rotate across all healthy & cooling keys (7+ keys) on the exact selected model
   const primaryResult = await tryGemini(messages, {
@@ -1158,16 +1172,19 @@ async function tryGeminiWithModelFallback(messages, options = {}) {
     return null;
   }
 
-  // Pass 2: Pre-token failover to secondary Gemini tier when ALL keys on primary exhausted cleanly
+  // Pass 2: Pre-token failover strictly down the Hydrogen -> 3.8 Flash -> 3.6 Flash chain (no Groq dump)
   for (const model of fallbackList.filter(m => m !== preferredModel)) {
     if (options.stream && options.streamState?.sent) break;
+    const displayModelLabel = model === 'gemini-4-hydrogen' ? 'Zulora 4 Hydrogen' : model === 'gemini-3.8-flash' ? 'Zulora 3.8 Flash' : model === 'gemini-3.6-flash' ? 'Zulora 3.6 Flash' : model;
     options.onProgress?.({
-      label: `Primary keys busy — rotating cleanly to ${model}...`,
+      label: `Primary keys busy — rotating cleanly to ${displayModelLabel} (full token budget)...`,
       status: 'running'
     });
     const result = await tryGemini(messages, {
       ...options,
       model,
+      maxTokens: Math.max(Number(options.maxTokens) || 0, CODE_GENERATION_MAX_TOKENS),
+      timeoutMs: model === 'gemini-4-hydrogen' ? 50_000 : 38_000,
       includeCoolingKeys: true
     });
     if (result) {
@@ -1430,23 +1447,23 @@ async function generateChat(body, streamOptions = {}) {
       : 'gemini-3.8-flash';
   const groqModel = 'llama-3.3-70b-versatile';
 
-  // Auto Mode: fast lightweight queries -> Gemini 3.5 Flash Lite + Groq LPU; complex/coding/reasoning/research/vision -> Gemini 3.8 Flash (65k tokens).
-  // Strict Account Pinning protects single-account isolation; if no token has emitted and primary cluster exhausted, rotate seamlessly to Groq/OpenRouter LPU clusters.
-  const order = (vision || (strictAccount && !allowMultiAccountFailover && (isDirectGemini || requestedPreference === 'gemini')))
+  // Explicit Gemini selection (Hydrogen / 3.8 Flash / 3.6 Flash / 3.5 Lite) stays strictly within
+  // the Gemini key & model chain (4-Hydrogen -> 3.8-Flash -> 3.6-Flash) and never dumps into Groq LPU.
+  const order = (vision || isDirectGemini || requestedPreference === 'gemini')
     ? ['gemini']
     : requestedPreference === 'auto'
       ? (isHeavyTask || wantsWebSearch ? ['gemini', 'openrouter', 'groq'] : ['gemini', 'groq', 'openrouter'])
       : chooseChatOrder(preference);
 
   const geminiTimeoutMs = geminiModel === 'gemini-4-hydrogen'
-    ? 42_000
-    : (isHeavyTask || geminiModel === 'gemini-3.8-flash')
-      ? 32_000
-      : 10_000;
+    ? 50_000
+    : (isHeavyTask || geminiModel === 'gemini-3.8-flash' || geminiModel === 'gemini-3.6-flash')
+      ? 38_000
+      : 12_000;
 
   const resolvedMaxTokens = body.guestDemo && !coding && !websiteBuild
     ? 8_192
-    : Math.max(effortTokenBudget, isHeavyTask || geminiModel === 'gemini-3.8-flash' ? CODE_GENERATION_MAX_TOKENS : 32_768);
+    : Math.max(effortTokenBudget, (isHeavyTask || geminiModel === 'gemini-4-hydrogen' || geminiModel === 'gemini-3.8-flash' || geminiModel === 'gemini-3.6-flash') ? CODE_GENERATION_MAX_TOKENS : 32_768);
 
   const mergeSources = (baseSources = [], groundingSources = []) => {
     const merged = [...baseSources];
@@ -2043,6 +2060,9 @@ function normalizeTokenUsage(usage, fallbackInputChars = 0, fallbackOutputChars 
   }
   if (!outputTokens && fallbackOutputChars > 0) {
     outputTokens = Math.max(1, Math.ceil(fallbackOutputChars / 4));
+  }
+  if (outputTokens > 0 && !inputTokens) {
+    inputTokens = Math.max(1, Math.ceil(Math.max(16, fallbackInputChars) / 4));
   }
   totalTokens = Math.max(totalTokens, inputTokens + outputTokens);
   if (!totalTokens) return undefined;

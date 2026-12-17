@@ -546,9 +546,13 @@ const tryGeminiKey = async (key, prompt, contextMessages, tier = 'pro', options 
 async function tryGeminiKeyWaterfall(prompt, contextMessages, preferredModel, options, errors) {
   const keys = getGeminiKeyPool();
   if (!keys.length) return null;
-  const models = options.strictModel
-    ? (preferredModel === 'gemini-3.8-flash' ? ['gemini-3.8-flash', 'gemini-3.6-flash'] : [preferredModel])
-    : [...new Set([preferredModel, 'gemini-3.8-flash', GEMINI_PRO_MODEL_ID])];
+  const models = preferredModel === 'gemini-4-hydrogen'
+    ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash']
+    : preferredModel === 'gemini-3.8-flash'
+      ? ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.6-flash']
+      : options.strictModel
+        ? [preferredModel, 'gemini-3.8-flash', 'gemini-3.6-flash']
+        : [...new Set([preferredModel, 'gemini-3.8-flash', 'gemini-3.6-flash', GEMINI_PRO_MODEL_ID])];
   for (let modelIndex = 0; modelIndex < models.length; modelIndex += 1) {
     const model = models[modelIndex];
     const candidates = keys.map((key, index) => ({ key, index }));
@@ -562,7 +566,10 @@ async function tryGeminiKeyWaterfall(prompt, contextMessages, preferredModel, op
     for (const { key, index: keyIndex } of candidates) {
       const startedAt = Date.now();
       try {
-        const result = await tryGeminiKey(key, prompt, contextMessages, model, options);
+        const result = await tryGeminiKey(key, prompt, contextMessages, model, {
+          ...options,
+          maxTokens: Math.max(Number(options.maxTokens) || 0, CODE_GENERATION_MAX_TOKENS)
+        });
         const elapsed = Date.now() - startedAt;
         const previous = geminiKeyPerformance.get(keyIndex) || { successes: 0, failures: 0, averageMs: elapsed };
         geminiKeyPerformance.set(keyIndex, { successes: previous.successes + 1, failures: Math.max(0, previous.failures - 1), averageMs: Math.round(previous.averageMs * 0.7 + elapsed * 0.3) });

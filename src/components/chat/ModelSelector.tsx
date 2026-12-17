@@ -215,6 +215,8 @@ export default function ModelSelector({
           id="model-selector-menu"
           role="menu"
           onClick={e => e.stopPropagation()}
+          onMouseDown={e => e.stopPropagation()}
+          onTouchStart={e => e.stopPropagation()}
           className="absolute bottom-full mb-2.5 left-0 z-[90] pointer-events-auto p-1.5 w-[min(20rem,calc(100vw-2rem))] max-h-[min(65vh,26rem)] overflow-y-auto rounded-2xl border border-slate-200/90 dark:border-slate-700/80 bg-white/95 dark:bg-slate-900/95 shadow-2xl backdrop-blur-2xl animate-scale-in space-y-1"
         >
           {/* Section 1: Auto Mode */}

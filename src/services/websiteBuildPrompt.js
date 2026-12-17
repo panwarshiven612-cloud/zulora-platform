@@ -1,5 +1,5 @@
 export const WEBSITE_BUILD_SYSTEM_PROMPT = `PRODUCTION WEBSITE DESIGN & FRONT-END ENGINEERING MODE
-When the user's request is to create or build a website, landing page, portfolio, or web app, return one complete, production-quality HTML document inside a single html code block starting with <!DOCTYPE html> and ending cleanly at </html> with all CSS and JavaScript inline. Never return a starter stub, pseudocode, partial component, or explanation instead of the requested site.
+When the user's request is to create or build a website, landing page, portfolio, 3D website, or web app, ALWAYS default to returning one complete, production-quality **single-file HTML** document inside a single html code block starting with <!DOCTYPE html> and ending cleanly at </html> with all CSS and JavaScript inline (unless the user explicitly requested a different programming language or framework such as React/Next.js/Python). Never return a starter stub, pseudocode, partial component, or explanation instead of the requested site.
 
 Build requirements:
 - Semantic HTML (<header>, <main>, <section>, <footer>), clean responsive CSS, and complete working vanilla JavaScript in one self-contained file.

@@ -43,7 +43,7 @@ export const API_MODELS = Object.freeze({
   },
   'zulora-3.8-flash': {
     id: 'zulora-3.8-flash',
-    backendModels: ['gemini-3.8-flash', 'gemini-4-hydrogen'],
+    backendModels: ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.6-flash'],
     proOnly: true,
     rpmFree: 0,
     rpmPro: 60,
@@ -54,7 +54,7 @@ export const API_MODELS = Object.freeze({
   },
   'zulora-4-hydrogen': {
     id: 'zulora-4-hydrogen',
-    backendModels: ['gemini-4-hydrogen', 'gemini-3.8-flash'],
+    backendModels: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash'],
     proOnly: true,
     rpmFree: 0,
     rpmPro: 60,
@@ -805,7 +805,10 @@ export async function runBackendModelForGateway(ctx, onChunk) {
   const candidates = apiKeyPool.candidates('gemini', { includeCooling: true });
   const stream = Boolean(onChunk);
 
-  const attemptTimeoutMs = ctx.spec?.proOnly ? 26_000 : 16_000;
+  const extractChunkText = parts =>
+    (Array.isArray(parts) ? parts : []).filter(p => !p?.thought && typeof p?.text === 'string').map(p => p.text).join('');
+
+  const attemptTimeoutMs = ctx.spec?.proOnly ? 45_000 : 24_000;
   let carriedText = '';
   let carriedPromptTokens = 0;
   let carriedCompletionTokens = 0;
@@ -862,7 +865,7 @@ export async function runBackendModelForGateway(ctx, onChunk) {
               if (!raw || raw === '[DONE]') continue;
               try {
                 const parsed = JSON.parse(raw);
-                const chunk = parsed.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+                const chunk = extractChunkText(parsed.candidates?.[0]?.content?.parts);
                 if (chunk) {
                   outputText += chunk;
                   carriedText += chunk;
@@ -883,7 +886,7 @@ export async function runBackendModelForGateway(ctx, onChunk) {
           }
         } else {
           const data = await response.json();
-          outputText = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+          outputText = extractChunkText(data.candidates?.[0]?.content?.parts);
           if (outputText) carriedText = isResumeTurn ? `${carriedText}${outputText}` : outputText;
           const um = data.usageMetadata || {};
           promptTokens = Number(um.promptTokenCount || 0);

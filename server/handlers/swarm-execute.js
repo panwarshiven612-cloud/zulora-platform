@@ -173,7 +173,10 @@ async function callGeminiSwarm({
               if (!raw || raw === '[DONE]') continue;
               try {
                 const parsed = JSON.parse(raw);
-                const chunk = parsed.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+                const chunk = (Array.isArray(parsed.candidates?.[0]?.content?.parts) ? parsed.candidates[0].content.parts : [])
+                  .filter(p => !p?.thought && typeof p?.text === 'string')
+                  .map(p => p.text)
+                  .join('');
                 if (chunk) {
                   attemptText += chunk;
                   carriedPartial += chunk;
@@ -192,7 +195,11 @@ async function callGeminiSwarm({
           }
         } else {
           const data = await resp.json();
-          attemptText = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim() || '';
+          attemptText = (Array.isArray(data.candidates?.[0]?.content?.parts) ? data.candidates[0].content.parts : [])
+            .filter(p => !p?.thought && typeof p?.text === 'string')
+            .map(p => p.text)
+            .join('')
+            .trim();
           finishReason = data.candidates?.[0]?.finishReason || '';
           promptTokens = Number(data.usageMetadata?.promptTokenCount || 0);
           outputTokens = Number(data.usageMetadata?.candidatesTokenCount || 0);
@@ -313,8 +320,8 @@ export default async function handler(req, res) {
   const requestedModel = String(body.model || '').toLowerCase();
   const buildModelCandidates = isPro
     ? (requestedModel.includes('3.8')
-        ? ['gemini-3.8-flash', 'gemini-4-hydrogen']
-        : ['gemini-4-hydrogen', 'gemini-3.8-flash'])
+        ? ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.6-flash']
+        : ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash'])
     : ['gemini-3.6-flash', 'gemini-3.5-flash-lite'];
   const synthesisMaxTokens = isPro ? 65_536 : 16_384;
 
