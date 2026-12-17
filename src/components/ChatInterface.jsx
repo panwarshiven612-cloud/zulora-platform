@@ -84,7 +84,7 @@ import { MotionArtifact, detectMotionArtifact } from './chat/MotionArtifact';
 import ClarifyingOptionsCard, { detectClarifyingOptions } from './chat/ClarifyingOptionsCard';
 import ThoughtProcess from './chat/ThoughtProcess';
 import ResponseProcess from './chat/ResponseProcess';
-import { getUserPersonalContext, saveUserConversationContext, indexUserFact } from '../lib/ai/memory';
+import { getUserPersonalContext, saveUserConversationContext, indexUserFact, learnInteractionPattern } from '../lib/ai/memory';
 import SwarmSandboxDrawer from './SwarmSandboxDrawer';
 import { SWARM_AGENT_ROSTER } from '../lib/ai/swarm/types';
 import { checkSwarmDailyQuota, recordSwarmDailyUsage, buildSwarmQuotaMessage } from '../lib/ai/swarm/quota';
@@ -157,7 +157,7 @@ const isImageEditIntent = (prompt, hasImageAttachment) => hasImageAttachment && 
 const isVideoGenIntent = prompt => VIDEO_GEN_REGEX.test(String(prompt || ''));
 const isVideoEditIntent = prompt =>
   !/\b(?:best\s+clips?|highlights?|key\s+moments?|find\s+clips?|extract\s+(?:the\s+)?best)\b/i.test(String(prompt || '')) &&
-  /\b(?:caption|subtitle|kinetic|motion graphics?|transcribe|trim|crop|add text|overlay|remove audio|replace audio|slow down|speed up|grayscale|sepia)\b/i.test(String(prompt || ''));
+  /\b(?:caption|subtitle|kinetic|motion graphics?|transcribe|trim|crop|add text|overlay|remove audio|replace audio|slow down|speed up|grayscale|sepia|amplify|boost\s+(?:audio|volume|sound|video|clarity|brightness)|louder|loudnorm|brighten|sharpen|enhance\s+(?:video|audio|sound|clarity))\b/i.test(String(prompt || ''));
 const MAX_INLINE_ATTACHMENT_BYTES = 50 * 1024 * 1024; // 50 MB
 const safeChatError = error => {
   const message = String(error?.message || 'Connection interrupted. Please try again.');
@@ -757,11 +757,21 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
               )}
               {message.generatedImageUrl && (
                 <div className="mt-3 space-y-2">
-                  <div className="overflow-hidden rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-md">
+                  <div className="overflow-hidden rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-md bg-slate-100/60 dark:bg-slate-900/60">
                     <img
                       src={message.generatedImageUrl}
                       alt="Generated"
+                      decoding="async"
                       className="max-h-96 w-full rounded-xl object-contain"
+                      onError={event => {
+                        const target = event.currentTarget;
+                        if (target.dataset.retried) return;
+                        target.dataset.retried = '1';
+                        if (/^https?:\/\//i.test(target.src)) {
+                          const sep = target.src.includes('?') ? '&' : '?';
+                          target.src = `${target.src}${sep}_r=${Date.now()}`;
+                        }
+                      }}
                     />
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -2003,6 +2013,9 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
     publishAssistant(true);
     const pushThinkingStep = (label, status = 'running', detail = '') => {
       if (!shouldShowThinkingBox || !label) return;
+      if (/\b(?:key\s*#\d+|backup\s+key|rotating\s+to\s+key|primary\s+keys\s+busy|switching\s+cleanly\s+to\b)/i.test(String(label))) {
+        return;
+      }
       const prior = thinkingSteps.at(-1);
       if (prior?.label === label && prior.status === status && prior.detail === detail) return;
       const stepTime = Date.now();
@@ -2434,37 +2447,39 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         pushThinkingStep(isEditingActualImage ? 'Editing your uploaded image with AI Studio 🎨' : 'Generating image with AI 🎨', 'running');
         try {
           const referenceImage = attachmentPayloads.find(item => item.mimeType?.startsWith('image/'))?.base64 || persistedImageUrl || null;
-          const imgResult = await apiRouter.generateImage(basePrompt, {
-            currentUser,
-            sourceImage: isEditingActualImage && referenceImage ? referenceImage : '',
-            operation: isEditingActualImage ? 'edit' : 'generate',
-            signal: generationController.signal
-          });
+          const imgController = new AbortController();
+          const abortOnUserCancel = () => imgController.abort(generationController.signal.reason);
+          if (generationController.signal.aborted) imgController.abort(generationController.signal.reason);
+          else generationController.signal.addEventListener('abort', abortOnUserCancel, { once: true });
+          const imgTimeout = window.setTimeout(() => imgController.abort(), 50_000);
+          let imgResult;
+          try {
+            imgResult = await apiRouter.generateImage(basePrompt, {
+              currentUser,
+              sourceImage: isEditingActualImage && referenceImage ? referenceImage : '',
+              operation: isEditingActualImage ? 'edit' : 'generate',
+              signal: imgController.signal
+            });
+          } finally {
+            window.clearTimeout(imgTimeout);
+            generationController.signal.removeEventListener('abort', abortOnUserCancel);
+          }
           const imgUrl = imgResult?.url || imgResult?.imageUrl;
           if (!imgUrl) throw new Error('Image generation returned no downloadable image.');
           lastPersistedImageUrlRef.current = imgUrl;
-          let assetNotice = '';
-          if (currentUser?.uid) {
-            await firestoreService.saveAsset(currentUser.uid, { type: 'image', url: imgUrl, prompt: basePrompt, expiresAt: Date.now() + CLOUDINARY_TTL_MS, provider: imgResult.provider || 'Zulora AI' })
-              .catch(error => console.warn('Generated image could not be added to the Library:', error.message));
-            assetNotice = '\n\nAdded to your Zulora Library & Image Studio.';
-          }
-          try {
-            const gKey = `zulora_image_gallery_${currentUser?.uid || 'guest'}`;
-            const prevG = JSON.parse(localStorage.getItem(gKey) || '[]');
-            const newItem = { id: `img_${Date.now()}`, url: imgUrl, prompt: basePrompt, style: 'Flux Studio', aspectRatio: '1:1', createdAt: Date.now() };
-            localStorage.setItem(gKey, JSON.stringify([newItem, ...(Array.isArray(prevG) ? prevG : [])].slice(0, 30)));
-            window.dispatchEvent(new CustomEvent('zulora-image-gallery-updated'));
-          } catch { /* ignore */ }
+          const assetNotice = currentUser?.uid ? '\n\nAdded to your Zulora Library & Image Studio.' : '';
           const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
           setQueryTime(elapsed);
-          pushThinkingStep(hasImageAttach ? 'Edited image ready' : 'Image ready', 'done');
+          pushThinkingStep(isEditingActualImage ? 'Edited image ready' : 'Image ready', 'done');
           const aiMsg = {
-            id: assistantId, role: 'assistant',
-            content: `${hasImageAttach ? "Here's your edited image based on your upload!" : "Here's your AI-generated image!"}\n\n*Generated by Zulora AI*${assetNotice}`,
-            timestamp: Date.now(), model: 'Zulora Image AI',
+            id: assistantId,
+            role: 'assistant',
+            content: `${isEditingActualImage ? "Here's your edited image based on your upload!" : "Here's your AI-generated image!"}\n\n*Generated by Zulora AI*${assetNotice}`,
+            timestamp: Date.now(),
+            model: 'Zulora Image AI',
             provider: 'Zulora AI',
-            generatedImageUrl: imgUrl, queryTime: elapsed,
+            generatedImageUrl: imgUrl,
+            queryTime: elapsed,
             thinkingSteps: shouldShowThinkingBox ? [...thinkingSteps] : undefined
           };
           const finalMessages = [...newMessages.filter(message => message.id !== assistantId), aiMsg];
@@ -2474,15 +2489,63 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           setShowThinking(false);
           logMessage(aiMsg);
           if (isRequestCurrent()) setMessages(previous => [...previous.filter(message => message.id !== assistantId), aiMsg]);
-          await recordUsage('image', false, 0);
-          if (currentUser?.uid) {
-            await firestoreService.saveChatSession(currentUser.uid, sessionId, { id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), model: modelPreference, modelPreference, pending: false, generationState: 'complete' }).catch(console.warn);
-          }
-          if (isRequestCurrent()) onUpdateSession?.({ id: sessionId, title: sessionTitle, messages: finalMessages, updatedAt: Date.now(), model: modelPreference, modelPreference, pending: false, generationState: 'complete' });
+          const completedSession = {
+            id: sessionId,
+            title: sessionTitle,
+            messages: finalMessages,
+            updatedAt: Date.now(),
+            model: modelPreference,
+            modelPreference,
+            pending: false,
+            generationState: 'complete'
+          };
+          if (isRequestCurrent()) onUpdateSession?.(completedSession);
+
+          // Persist image gallery/storage/usage/session in the background without blocking UI render
+          void (async () => {
+            try {
+              const gKey = `zulora_image_gallery_${currentUser?.uid || 'guest'}`;
+              const prevG = JSON.parse(localStorage.getItem(gKey) || '[]');
+              const newItem = { id: `img_${Date.now()}`, url: imgUrl, prompt: basePrompt, style: 'Flux Studio', aspectRatio: '1:1', createdAt: Date.now() };
+              localStorage.setItem(gKey, JSON.stringify([newItem, ...(Array.isArray(prevG) ? prevG : [])].slice(0, 30)));
+            } catch { /* ignore localStorage quota overflow on large data URLs */ }
+
+            let hostedUrl = imgUrl;
+            if (currentUser?.uid) {
+              try {
+                const savedAsset = await firestoreService.saveAsset(currentUser.uid, {
+                  type: 'image',
+                  url: imgUrl,
+                  prompt: basePrompt,
+                  expiresAt: Date.now() + CLOUDINARY_TTL_MS,
+                  provider: 'Zulora AI'
+                });
+                if (savedAsset?.url && savedAsset.url !== imgUrl) {
+                  hostedUrl = savedAsset.url;
+                  lastPersistedImageUrlRef.current = hostedUrl;
+                }
+              } catch (error) {
+                console.warn('Generated image could not be added to the Library:', error.message);
+              }
+            }
+            window.dispatchEvent(new CustomEvent('zulora-image-gallery-updated'));
+            await recordUsage('image', Boolean(imgResult?.usage?.tracked), 0).catch(() => {});
+            if (currentUser?.uid) {
+              const safeMessages = finalMessages.map(m =>
+                m.id === assistantId && typeof hostedUrl === 'string' && !(hostedUrl.startsWith('data:') && hostedUrl.length > 750_000)
+                  ? { ...m, generatedImageUrl: hostedUrl }
+                  : m
+              );
+              await firestoreService.saveChatSession(currentUser.uid, sessionId, {
+                ...completedSession,
+                messages: safeMessages
+              }).catch(console.warn);
+            }
+          })();
           return;
         } catch (imgErr) {
-          if (generationController.signal.aborted) throw imgErr;
-          pushThinkingStep('Image could not be generated', 'error', imgErr.message);
+          if (generationController.signal.aborted && !imgErr?.message?.includes('aborted')) throw imgErr;
+          pushThinkingStep('Image could not be generated', 'error', imgErr?.name === 'AbortError' ? 'Image provider timed out. Please retry.' : imgErr.message);
         }
       }
 
@@ -2588,7 +2651,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
               setShowThinking(true);
               thinkingTimerRef.current = setTimeout(() => setShowThinking(false), 30000);
             }
-            pushThinkingStep('Routing to healthy Zulora engine node...');
+            pushThinkingStep('Preparing response...');
           },
         }
       );
@@ -2684,6 +2747,12 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
           lastPrompt: basePrompt,
           summary: responseText.slice(0, 300)
         }).catch(err => console.warn('[MemorySync] Error saving conversation context:', err));
+
+        learnInteractionPattern(currentUser.uid, basePrompt, {
+          model: modelPreference,
+          topic: sessionTitle,
+          isCode: codeGenerationRequest
+        }).catch(() => {});
 
         if (basePrompt.length > 20 && /\b(?:my name is|i am|i prefer|remember that|always|my project|my business|i work on|i like|i dislike)\b/i.test(basePrompt)) {
           indexUserFact(currentUser.uid, basePrompt, 'user_directive').catch(console.warn);

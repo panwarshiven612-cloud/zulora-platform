@@ -354,12 +354,74 @@ export async function saveUserConversationContext(
   }
 }
 
+/**
+ * Learns recurring user interaction patterns, formatting/language preferences, and project
+ * context automatically into Zulora AI Vault (`users/{uid}/memories`), deduplicating cleanly.
+ */
+export async function learnInteractionPattern(
+  userId: string,
+  promptText: string,
+  metadata: { model?: string; topic?: string; isCode?: boolean; isGame?: boolean; isAnimation?: boolean; isVideo?: boolean } = {}
+): Promise<void> {
+  if (!userId || userId === 'guest') return;
+  const raw = String(promptText || '').trim();
+  if (raw.length < 12) return;
+
+  const candidates: Array<{ text: string; category: string }> = [];
+
+  if (/\b(?:my name is|call me|i am|i'm|i prefer|remember that|always\s+(?:use|write|reply|explain|keep)|never\s+(?:use|include)|reply in|respond in|speak in|explain in|my project|my app|my business|my startup|i work on|i'm building|i am building)\b/i.test(raw)) {
+    candidates.push({ text: raw.replace(/\s+/g, ' ').slice(0, 220), category: 'preference' });
+  }
+  if (metadata.isGame || /\b(?:3d\s*game|2d\s*game|three\.?js|webgl|platformer|shooter|racing)\b/i.test(raw)) {
+    const mobilePref = /\bpc\s*only|desktop\s*only\b/i.test(raw) ? 'desktop keyboard' : 'mobile-first touch + keyboard';
+    candidates.push({ text: `Frequently builds interactive ${/\b3d\b/i.test(raw) ? '3D WebGL' : '2D/3D'} games (${mobilePref} controls).`, category: 'workflow' });
+  }
+  if (metadata.isAnimation || /\b(?:animation|motion\s*graphics?|canvas\s*animation|svg\s*animation|gsap|simulation)\b/i.test(raw)) {
+    candidates.push({ text: 'Builds interactive 60fps animations and visual simulations.', category: 'workflow' });
+  }
+  if (metadata.isVideo || /\b(?:amplify|volume|brighten|enhance|trim|caption|video)\b/i.test(raw)) {
+    if (/\b(?:amplify|boost|loud|brightness|contrast|sharpen|enhance)\b/i.test(raw)) {
+      candidates.push({ text: 'Uses Zulora Video Studio for video audio/visual amplification and editing.', category: 'workflow' });
+    }
+  }
+  if (/\b(?:hinglish|hindi)\b/i.test(raw)) {
+    candidates.push({ text: 'Prefers Hindi / Hinglish conversational explanations when helpful.', category: 'preference' });
+  }
+  if (/\b(?:react|next\.?js|typescript|python|tailwind|single[- ]file\s*html)\b/i.test(raw)) {
+    const stackMatch = raw.match(/\b(?:react|next\.?js|typescript|python|tailwind|single[- ]file\s*html)\b/gi);
+    if (stackMatch?.length) {
+      const uniqueStack = [...new Set(stackMatch.map(s => s.trim()))].slice(0, 4).join(', ');
+      candidates.push({ text: `Common development stack & output preference: ${uniqueStack}.`, category: 'project' });
+    }
+  }
+
+  if (!candidates.length) return;
+  try {
+    const existing = await getUserMemories(userId, 25);
+    const existingNormalized = new Set(existing.map(item => item.text.toLowerCase().trim()));
+    for (const candidate of candidates.slice(0, 2)) {
+      const norm = candidate.text.toLowerCase().trim();
+      if (!norm || existingNormalized.has(norm)) continue;
+      const isNearDup = existing.some(item => {
+        const a = item.text.toLowerCase();
+        return (a.includes(norm.slice(0, 48)) || norm.includes(a.slice(0, 48))) && norm.length > 20 && a.length > 20;
+      });
+      if (isNearDup) continue;
+      existingNormalized.add(norm);
+      await saveUserMemory(userId, candidate.text, candidate.category);
+    }
+  } catch (err) {
+    console.warn('[Memory] Could not learn interaction pattern:', err);
+  }
+}
+
 export default {
   getAiBrain,
   getUserVault,
   getUserPersonalContext,
   compilePersonalContextPrompt,
   indexUserFact,
+  learnInteractionPattern,
   getUserInterestTags,
   saveUserConversationContext
 };

@@ -66,17 +66,36 @@ export function parseVideoEditInstructions(instruction = '', explicit = {}) {
     filters.push('colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131');
   } else if (/\bvibrant|pop|cinematic|saturation\b/i.test(text) || explicit.filter === 'vibrant') {
     filters.push('eq=contrast=1.12:saturation=1.35:brightness=0.02');
+  } else if (/\b(?:amplify|enhance(?:\s+(?:video|clarity|quality|lighting))?|boost\s+(?:contrast|brightness|color|clarity|quality)|brighten|hdr)\b/i.test(text) || explicit.amplify) {
+    filters.push('eq=contrast=1.10:saturation=1.16:brightness=0.04');
+    filters.push('unsharp=5:5:0.7:3:3:0.35');
   }
-  if (/\bsharpen|crisp\b/i.test(text)) {
+  if (/\bsharpen|crisp|clarity\b/i.test(text) && !filters.some(f => f.startsWith('unsharp='))) {
     filters.push('unsharp=5:5:0.8:3:3:0.4');
   }
+
+  let audioGain = Number(explicit.audioGain) || 1;
+  const dbMatch = text.match(/([+-]?\d+(?:\.\d+)?)\s*dB\b/i);
+  const pctMatch = text.match(/(\d{2,3})\s*%\s*(?:volume|audio|gain|loud)/i);
+  const wantsAudioAmplify = /\b(?:amplify|boost\s+(?:audio|sound|volume|voice)|louder|raise\s+volume|increase\s+volume|loudnorm|normalize\s+audio|enhance\s+audio)\b/i.test(text) || Boolean(explicit.amplify);
+  if (dbMatch) {
+    const db = Math.max(0, Math.min(12, Number(dbMatch[1])));
+    audioGain = Number((10 ** (db / 20)).toFixed(2));
+  } else if (pctMatch) {
+    audioGain = Math.max(1, Math.min(3.5, Number(pctMatch[1]) / 100));
+  } else if (wantsAudioAmplify && audioGain === 1) {
+    audioGain = 1.85;
+  }
+  const loudnorm = /\b(?:amplify|loudnorm|normalize\s+audio|enhance\s+audio|clear\s+voice)\b/i.test(text) || Boolean(explicit.amplify);
 
   return {
     startSec: Math.max(0, startSec || 0),
     endSec: endSec && endSec > (startSec || 0) ? endSec : null,
     speed,
     captionText,
-    filters
+    filters,
+    audioGain,
+    loudnorm
   };
 }
 
@@ -185,9 +204,13 @@ export default async function handler(req, res) {
     if (plan.endSec) args.push('-to', String(plan.endSec));
     args.push('-i', inputPath);
     if (vf.length) args.push('-vf', vf.join(','));
-    if (plan.speed !== 1 && metadata.hasAudio && plan.speed >= 0.5 && plan.speed <= 2.0) {
-      args.push('-af', `atempo=${plan.speed}`);
-    } else if (!metadata.hasAudio) {
+    const af = [];
+    if (metadata.hasAudio) {
+      if (plan.loudnorm) af.push('loudnorm=I=-14:TP=-1.5:LRA=11');
+      if (plan.audioGain && plan.audioGain > 1.05) af.push(`volume=${plan.audioGain},alimiter=limit=0.95`);
+      if (plan.speed !== 1 && plan.speed >= 0.5 && plan.speed <= 2.0) af.push(`atempo=${plan.speed}`);
+      if (af.length) args.push('-af', af.join(','));
+    } else {
       args.push('-an');
     }
     args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', outputPath);

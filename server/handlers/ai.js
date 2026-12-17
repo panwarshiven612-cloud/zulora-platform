@@ -833,7 +833,7 @@ async function tryOpenAiProvider(provider, messages, options = {}) {
             return {
               text: text.trim(),
               tokenUsage: normalizeTokenUsage(tokenUsage, inChars, text.trim().length),
-              provider: `${config.label} (Key #${index + 1})`,
+              provider: config.label,
               model: modelName
             };
           }
@@ -855,7 +855,13 @@ async function tryOpenAiProvider(provider, messages, options = {}) {
         console.warn(`${config.label} (${modelName}) error:`, error.message);
         apiKeyPool.failed(provider, index);
         if (options.stream && options.streamState?.sent && typeof text === 'string' && text.trim().length > 80) {
-          return { text: text.trim(), provider: `${config.label} (Key #${index + 1})`, model: modelName };
+          const inChars = messages.reduce((sum, m) => sum + String(m?.content || '').length, 0);
+          return {
+            text: text.trim(),
+            tokenUsage: normalizeTokenUsage(tokenUsage, inChars, text.trim().length),
+            provider: config.label,
+            model: modelName
+          };
         }
       }
     }
@@ -908,16 +914,7 @@ async function tryGemini(messages, options = {}) {
     const isKeyResume = Boolean(partialTextCarried.length > 0);
     const turnStreamState = options.streamState || { sent: false };
     try {
-      if (candidatePos > 0) {
-        const displayModelLabel = model === 'gemini-4-hydrogen' ? 'Zulora 4 Hydrogen' : model === 'gemini-3.8-flash' ? 'Zulora 3.8 Flash' : model === 'gemini-3.6-flash' ? 'Zulora 3.6 Flash' : model;
-        options.onProgress?.({
-          label: isKeyResume
-            ? `Rotating to Key #${index + 1} (${displayModelLabel}) & resuming from checkpoint...`
-            : `Switching to backup Key #${index + 1} (${displayModelLabel})...`,
-          status: 'running',
-          detail: isKeyResume ? `${partialTextCarried.length.toLocaleString()} chars preserved` : undefined
-        });
-      }
+      // Silent automatic multi-key rotation without noisy key-switching progress logs
       const endpoint = options.stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
       const invokeGeminiTurn = async (turnContents, isContinuation = false) => {
         const localStreamState = { sent: false };
@@ -979,8 +976,10 @@ async function tryGemini(messages, options = {}) {
           data = await response.json();
           text = extractGeminiPartText(data.candidates?.[0]?.content?.parts).trim();
           attemptVisibleText = text;
+          attemptUsageSnapshot = data.usageMetadata || null;
           finishReason = data.candidates?.[0]?.finishReason || '';
           totalAccumulatedText = isKeyResume ? `${partialTextCarried}${text}` : text;
+          lastSuccessfulIndex = index;
         }
 
         if (!attemptVisibleText.trim() && !isKeyResume) {
@@ -1058,7 +1057,7 @@ async function tryGemini(messages, options = {}) {
           return {
             text: totalAccumulatedText,
             tokenUsage: normalizeTokenUsage(latestUsage, inChars, totalAccumulatedText.length),
-            provider: `Zulora Engine (Key #${index + 1})`,
+            provider: 'Zulora AI',
             model,
             sources
           };
@@ -1095,7 +1094,7 @@ async function tryGemini(messages, options = {}) {
     return {
       text: partialTextCarried,
       tokenUsage: normalizeTokenUsage(carriedUsage, inChars, partialTextCarried.length),
-      provider: `Zulora Engine (Key #${lastSuccessfulIndex + 1})`,
+      provider: 'Zulora AI',
       model
     };
   }
@@ -1172,14 +1171,9 @@ async function tryGeminiWithModelFallback(messages, options = {}) {
     return null;
   }
 
-  // Pass 2: Pre-token failover strictly down the Hydrogen -> 3.8 Flash -> 3.6 Flash chain (no Groq dump)
+  // Pass 2: Silent pre-token failover strictly down the Hydrogen -> 3.8 Flash -> 3.6 Flash chain (no Groq dump)
   for (const model of fallbackList.filter(m => m !== preferredModel)) {
     if (options.stream && options.streamState?.sent) break;
-    const displayModelLabel = model === 'gemini-4-hydrogen' ? 'Zulora 4 Hydrogen' : model === 'gemini-3.8-flash' ? 'Zulora 3.8 Flash' : model === 'gemini-3.6-flash' ? 'Zulora 3.6 Flash' : model;
-    options.onProgress?.({
-      label: `Primary keys busy — rotating cleanly to ${displayModelLabel} (full token budget)...`,
-      status: 'running'
-    });
     const result = await tryGemini(messages, {
       ...options,
       model,
@@ -1190,7 +1184,7 @@ async function tryGeminiWithModelFallback(messages, options = {}) {
     if (result) {
       return {
         ...result,
-        provider: `${result.provider} (Fallback)`,
+        provider: result.provider || 'Zulora AI',
         model
       };
     }
@@ -1477,15 +1471,8 @@ async function generateChat(body, streamOptions = {}) {
 
   for (let providerIdx = 0; providerIdx < order.length; providerIdx += 1) {
     const provider = order[providerIdx];
-    const isFallbackProvider = providerIdx > 0 && strictModel;
     // Never switch away from the user's selected model mid-response if tokens have already streamed
     if (providerIdx > 0 && streamOptions.streamState?.sent) break;
-    if (providerIdx > 0) {
-      streamOptions.onProgress?.({
-        label: `Switching cleanly to ${provider.toUpperCase()} cluster...`,
-        status: 'running'
-      });
-    }
     try {
       const result = provider === 'gemini'
         ? await tryGeminiWithModelFallback(messages, {
@@ -1518,13 +1505,10 @@ async function generateChat(body, streamOptions = {}) {
           });
       if (result) {
         const finalSources = mergeSources(searchResults, result.sources);
-        const providerLabel = isFallbackProvider && !String(result.provider || '').includes('Fallback')
-          ? `${result.provider} (Fallback)`
-          : result.provider;
         return {
           ...result,
           text: sanitizeZuloraIdentityText(result.text),
-          provider: providerLabel,
+          provider: result.provider || 'Zulora AI',
           ...(wantsWebSearch || finalSources.length ? { sources: finalSources } : {}),
           ...(searchImages.length ? { images: searchImages } : {})
         };

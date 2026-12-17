@@ -14,7 +14,7 @@ Unless the user explicitly requests a different language or framework (e.g. Pyth
 
 2. 2D CANVAS / ARCADE / PLATFORMER / STRATEGY GAMES (when 2D, pixel, arcade, puzzle, card, chess, tower defense, platformer, shooter, or isometric 2D is requested):
 - Use full-bleed responsive HTML5 <canvas> scaled cleanly to window.devicePixelRatio with ResizeObserver / window resize teardown safety.
-- Include layered parallax/depth backdrop, antialiased crisp sprites/vector shapes, particle emitters, hitstop/screen shake, trailing motion ribbons, floating damage/score popups, and clear telegraphing before enemy attacks.
+- Include multi-layered parallax/depth backdrop, antialiased crisp animated sprites/vector shapes, multi-level or escalating wave progression, collectibles/power-ups, particle emitters, hitstop/screen shake, trailing motion ribbons, floating damage/score popups, and clear telegraphing before enemy attacks.
 
 3. MOBILE-FIRST DEFAULT LAYOUT & DUAL INPUT (REQUIRED FOR BOTH 2D & 3D):
 - Mobile-First By Default: Unless the user explicitly asks for a "PC-only" or "desktop keyboard" game, design every game MOBILE-FIRST cleanly:
@@ -43,7 +43,7 @@ Build ONE complete, self-contained, 60fps interactive HTML5 visual simulation / 
   * View / Scene / Camera Mode switcher (2-3 curated visual presets or camera angles)
   * 2 to 4 meaningful real-time parameter sliders or toggles matching the topic (for example gravity, particle density, wave frequency, orbit speed, zoom/depth, or cutaway labels)
 - Wire window.addEventListener('message', ...) to accept { type: 'zulora-preview-control', action: 'play' | 'pause' | 'reset' } so Zulora's preview sandbox toolbar controls the animation seamlessly.
-- Include a compact top-left title badge and live numeric telemetry/annotations explaining what the viewer is watching in real time.`;
+- Include a compact top-left title badge, smooth responsive layout for portrait & landscape viewports, and live numeric telemetry/annotations explaining what the viewer is watching in real time.`;
 
 const GAME_INTENT_RE = /\b(?:3d\s*game|2d\s*game|build\s+(?:a\s+)?game|create\s+(?:a\s+)?game|make\s+(?:a\s+)?game|video\s*game|web\s*game|arcade\s*game|platformer|shooter|racing\s*game|rpg|roguelike|chess\s*game|puzzle\s*game|tetris|snake\s*game|flappy|minecraft\s*clone|voxel\s*game|flight\s*simulator|space\s*invader|tower\s*defense|three\.?js\s*game)\b/i;
 const ANIMATION_INTENT_RE = /\b(?:animation|animate|motion\s*graphics?|particle\s*simulation|physics\s*simulation|interactive\s*simulation|solar\s*system|visualizer|audio\s*visualizer|generative\s*art|shader\s*art|glsl|kinetic\s*typography|explainer\s*video|canvas\s*animation|svg\s*animation|storyboard|render\s+(?:a\s+)?scene|3d\s*scene)\b/i;

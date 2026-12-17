@@ -18,6 +18,7 @@ import {
 } from 'firebase/firestore';
 import { db, storage } from './firebase';
 import { ref, uploadBytes, uploadString, getDownloadURL } from 'firebase/storage';
+import { uploadToCloudinary } from './cloudinaryService';
 import { emailService } from './emailService';
 import { rateLimiter } from './rateLimiter';
 
@@ -1323,25 +1324,46 @@ export const firestoreService = {
     }
     catch (error) { console.warn('Local asset cache save failed:', error.message); }
 
+    const raceWithTimeout = (promise, ms = 7_500) => Promise.race([
+      promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Storage upload timed out')), ms))
+    ]);
+
     if (asset.url?.startsWith('blob:')) {
       try {
-        const response = await fetch(asset.url);
+        const response = await raceWithTimeout(fetch(asset.url), 5_000);
         if (!response.ok) throw new Error(`Could not read generated media (HTTP ${response.status}).`);
         const blob = await response.blob();
-        const objectRef = ref(storage, `users/${uid}/assets/${asset.id}`);
-        await uploadBytes(objectRef, blob, { contentType: blob.type || (asset.type === 'video' ? 'video/webm' : 'application/octet-stream') });
-        asset.url = await getDownloadURL(objectRef);
+        try {
+          const cloudRes = await uploadToCloudinary(blob, `users/${uid}/assets`, undefined, 10_000);
+          if (cloudRes?.url) asset.url = cloudRes.url;
+        } catch {
+          const objectRef = ref(storage, `users/${uid}/assets/${asset.id}`);
+          await raceWithTimeout(uploadBytes(objectRef, blob, { contentType: blob.type || (asset.type === 'video' ? 'video/webm' : 'application/octet-stream') }));
+          asset.url = await raceWithTimeout(getDownloadURL(objectRef), 5_000);
+        }
       } catch (err) {
-        console.warn('Firebase Storage generated blob upload fallback:', err.message);
+        console.warn('Storage generated blob upload fallback:', err.message);
       }
     } else if (asset.url?.startsWith('data:')) {
       try {
         const mimeType = asset.url.match(/^data:([^;]+);base64,/)?.[1] || 'image/png';
-        const objectRef = ref(storage, `users/${uid}/assets/${asset.id}`);
-        await uploadString(objectRef, asset.url, 'data_url', { contentType: mimeType });
-        asset.url = await getDownloadURL(objectRef);
+        const resBlob = await fetch(asset.url).then(r => r.blob()).catch(() => null);
+        let hostedUrl = '';
+        if (resBlob) {
+          try {
+            const cloudRes = await uploadToCloudinary(resBlob, `users/${uid}/assets`, undefined, 10_000);
+            if (cloudRes?.url) hostedUrl = cloudRes.url;
+          } catch { /* fallback to Firebase Storage with bounded timeout */ }
+        }
+        if (!hostedUrl) {
+          const objectRef = ref(storage, `users/${uid}/assets/${asset.id}`);
+          await raceWithTimeout(uploadString(objectRef, asset.url, 'data_url', { contentType: mimeType }));
+          hostedUrl = await raceWithTimeout(getDownloadURL(objectRef), 5_000);
+        }
+        if (hostedUrl) asset.url = hostedUrl;
       } catch (err) {
-        console.warn('Firebase Storage upload fallback:', err.message);
+        console.warn('Media storage upload fallback:', err.message);
       }
     }
 
@@ -1351,6 +1373,10 @@ export const firestoreService = {
         localStorage.setItem(cacheKey, JSON.stringify(assets));
       }
     } catch (error) { console.warn('Local asset cache refresh failed:', error.message); }
+
+    if (typeof asset.url === 'string' && asset.url.startsWith('data:') && asset.url.length > 750_000) {
+      return asset;
+    }
 
     try {
       const assetDocRef = doc(db, 'users', uid, 'assets', asset.id);

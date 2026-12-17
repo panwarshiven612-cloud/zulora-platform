@@ -1,14 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Code2, Database, LoaderCircle, Search, Save } from 'lucide-react';
+import { Check, Code2, Database, LoaderCircle, Plus, Search, Save, Sparkles, Trash2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { firestoreService } from '../services/firestoreService';
-import { invalidatePersonalMemoryCache } from '../lib/ai/memory';
+import { deleteUserMemory, getUserMemories, invalidatePersonalMemoryCache, saveUserMemory } from '../lib/ai/memory';
 
 const EMPTY_VAULT = { preferences: '', customInstructions: '', keyFacts: '' };
 
 export default function UserVault() {
   const { currentUser } = useAuth();
   const [vault, setVault] = useState(EMPTY_VAULT);
+  const [memories, setMemories] = useState([]);
+  const [newMemoryText, setNewMemoryText] = useState('');
+  const [addingMemory, setAddingMemory] = useState(false);
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -19,16 +22,39 @@ export default function UserVault() {
     setLoading(true);
     Promise.all([
       firestoreService.getVault(currentUser?.uid),
-      firestoreService.getUserHistory(currentUser?.uid, 12)
-    ]).then(([value, activity]) => {
+      firestoreService.getUserHistory(currentUser?.uid, 12),
+      getUserMemories(currentUser?.uid, 20)
+    ]).then(([value, activity, learnedMemories]) => {
       if (!active) return;
       setVault({ ...EMPTY_VAULT, ...value });
       setHistory(activity);
+      setMemories(Array.isArray(learnedMemories) ? learnedMemories : []);
     }).catch(error => {
       console.warn('Could not load the complete Vault view:', error.message);
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [currentUser?.uid]);
+
+  const handleAddMemory = async () => {
+    const clean = newMemoryText.trim();
+    if (!currentUser?.uid || clean.length < 4 || addingMemory) return;
+    setAddingMemory(true);
+    try {
+      const saved = await saveUserMemory(currentUser.uid, clean, 'preference');
+      if (saved) {
+        setMemories(prev => [saved, ...prev]);
+        setNewMemoryText('');
+      }
+    } finally {
+      setAddingMemory(false);
+    }
+  };
+
+  const handleDeleteMemory = async memoryId => {
+    if (!currentUser?.uid || !memoryId) return;
+    setMemories(prev => prev.filter(item => item.id !== memoryId));
+    await deleteUserMemory(currentUser.uid, memoryId);
+  };
 
   const update = key => event => {
     setSaveState('');
@@ -103,6 +129,69 @@ export default function UserVault() {
             </button>
           </div>
         </form>
+
+        <section className="p-5 sm:p-7 rounded-3xl glass-pearl dark:glass-dark border border-slate-200/80 dark:border-slate-800 shadow-glass space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-sky-500" />
+                Learned Interaction Memories
+              </h2>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Recurring workflows, formatting preferences, and personal context learned automatically across chats.
+              </p>
+            </div>
+            <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">{memories.length} saved</span>
+          </div>
+
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={newMemoryText}
+              onChange={e => setNewMemoryText(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleAddMemory(); } }}
+              placeholder="Add a quick memory (e.g. Always build 3D games in single-file HTML)"
+              maxLength={300}
+              className="flex-1 rounded-xl border border-slate-200 bg-white/80 px-3.5 py-2 text-xs text-slate-800 placeholder-slate-400 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-100"
+            />
+            <button
+              type="button"
+              onClick={handleAddMemory}
+              disabled={!newMemoryText.trim() || addingMemory}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 py-2 text-xs font-bold text-white hover:bg-sky-600 disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add
+            </button>
+          </div>
+
+          {memories.length ? (
+            <div className="space-y-2">
+              {memories.map(item => (
+                <div key={item.id} className="flex items-start justify-between gap-3 rounded-2xl border border-slate-200/70 bg-white/65 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950/40">
+                  <div className="min-w-0 flex-1">
+                    <span className="inline-block rounded-md bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-sky-600 dark:text-sky-400">
+                      {item.category || 'preference'}
+                    </span>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-slate-200">{item.text}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteMemory(item.id)}
+                    aria-label="Remove memory"
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-950/40"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="rounded-2xl border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500 dark:border-slate-700">
+              Your common preferences and project workflows will appear here automatically as you chat.
+            </p>
+          )}
+        </section>
 
         <section className="p-5 sm:p-7 rounded-3xl glass-pearl dark:glass-dark border border-slate-200/80 dark:border-slate-800 shadow-glass">
           <div className="flex items-start justify-between gap-3 mb-4">

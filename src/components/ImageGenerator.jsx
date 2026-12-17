@@ -98,12 +98,15 @@ export const ImageGenerator = () => {
 
   useEffect(() => {
     loadGallery();
-    const onUpdated = () => { loadGallery(); };
+    const onUpdated = () => {
+      if (!generatingRef.current) loadGallery();
+    };
     if (typeof window !== 'undefined') window.addEventListener('zulora-image-gallery-updated', onUpdated);
     return () => { if (typeof window !== 'undefined') window.removeEventListener('zulora-image-gallery-updated', onUpdated); };
   }, [currentUser?.uid]);
 
-  const handleGenerate = async () => {
+  const handleGenerate = async (event) => {
+    event?.preventDefault?.();
     if (!prompt.trim() || loading || generatingRef.current) return;
     generatingRef.current = true;
     let allowance;
@@ -122,6 +125,8 @@ export const ImageGenerator = () => {
     setLoading(true);
     setGenerationError('');
     setAssetNotice('');
+    const controller = new AbortController();
+    const safetyTimer = window.setTimeout(() => controller.abort(), 50_000);
 
     try {
       const result = await aiRouter.generateImage({
@@ -133,14 +138,14 @@ export const ImageGenerator = () => {
         sourceImage: sourceImage?.dataUrl || '',
         sourceImageBase64: sourceImage?.base64 || '',
         operation: sourceImage ? 'edit' : 'generate',
+        signal: controller.signal,
         currentUser
       });
 
       if (!result?.url) throw new Error('Image provider returned no downloadable image.');
-      await recordUsage('image', Boolean(result.usage?.tracked));
 
-      // Save asset in Firestore
-      const assetData = {
+      const optimisticAsset = {
+        id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         type: 'image',
         url: result.url,
         prompt: prompt.trim(),
@@ -149,27 +154,42 @@ export const ImageGenerator = () => {
         aspectRatio,
         provider: result.provider,
         model: result.model,
+        createdAt: Date.now(),
         expiresAt: Date.now() + CLOUDINARY_TTL_MS
       };
 
-      const saved = await firestoreService.saveAsset(currentUser.uid, assetData);
-      setGallery(prev => [saved, ...prev]);
+      // Render immediately in UI without waiting for remote storage/usage writes
+      setGallery(prev => [optimisticAsset, ...prev]);
+      setLoading(false);
+      generatingRef.current = false;
+
       const editFallbackNote = String(result.provider || '').includes('prompt-only')
         ? 'The reference-image edit provider was unavailable, so this is a new image generated from your prompt. '
         : '';
-      if (driveAuth.currentUser) {
-        try {
-          const driveCopy = await uploadGeneratedAssetToDrive({ ...assetData, type: 'image', fileName: `zulora-image-${Date.now()}.png` });
-          setAssetNotice(`${editFallbackNote}Saved to Zulora AI gallery and Zulora Drive as ${driveCopy.name}.`);
-        } catch (error) {
-          setAssetNotice(`${editFallbackNote}Saved to Zulora AI gallery. Drive sync failed: ${error.message}`);
+      setAssetNotice(`${editFallbackNote}Image ready and saving to your Zulora gallery.`);
+
+      recordUsage('image', Boolean(result.usage?.tracked)).catch(() => {});
+      firestoreService.saveAsset(currentUser.uid, optimisticAsset).then(saved => {
+        if (saved?.url && saved.url !== optimisticAsset.url) {
+          setGallery(prev => prev.map(item => item.id === optimisticAsset.id ? { ...item, url: saved.url } : item));
         }
-      } else {
-        setAssetNotice(`${editFallbackNote}Saved to Zulora AI gallery. Connect Zulora Drive to sync generated media automatically.`);
-      }
+        if (driveAuth.currentUser) {
+          uploadGeneratedAssetToDrive({ ...(saved || optimisticAsset), type: 'image', fileName: `zulora-image-${Date.now()}.png` })
+            .then(driveCopy => {
+              setAssetNotice(`${editFallbackNote}Saved to Zulora AI gallery and Zulora Drive as ${driveCopy.name}.`);
+            })
+            .catch(error => {
+              setAssetNotice(`${editFallbackNote}Saved to Zulora AI gallery. Drive sync failed: ${error.message}`);
+            });
+        } else {
+          setAssetNotice(`${editFallbackNote}Saved to Zulora AI gallery. Connect Zulora Drive to sync generated media automatically.`);
+        }
+      }).catch(() => {});
     } catch (err) {
       console.error('Image generation error:', err);
-      setGenerationError(err.message || 'Image generation could not finish. Please try again.');
+      setGenerationError(err?.name === 'AbortError'
+        ? 'Image generation took too long. Please try again.'
+        : (err.message || 'Image generation could not finish. Please try again.'));
       if (err.status === 429) {
         setIsUsageModalOpen(true);
       } else if (err.status === 403) {
@@ -177,6 +197,7 @@ export const ImageGenerator = () => {
         else setIsUsageModalOpen(true);
       }
     } finally {
+      window.clearTimeout(safetyTimer);
       setLoading(false);
       generatingRef.current = false;
     }
@@ -406,6 +427,7 @@ export const ImageGenerator = () => {
         {/* Generate Button */}
         <div className="pt-2">
           <button
+            type="button"
             onClick={handleGenerate}
             disabled={!prompt.trim() || loading}
             className={`w-full py-3.5 rounded-2xl text-sm font-bold flex items-center justify-center gap-2 shadow-lg transition-all ${
@@ -539,6 +561,7 @@ export const ImageGenerator = () => {
                 </h3>
               </div>
               <button
+                type="button"
                 onClick={() => setLightboxImage(null)}
                 className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
               >
@@ -562,6 +585,7 @@ export const ImageGenerator = () => {
               </div>
               <div className="flex items-center gap-2">
                 <button
+                  type="button"
                   onClick={() => handleCopyPrompt(lightboxImage.prompt, 'lightbox')}
                   className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-1.5 transition-colors"
                 >
@@ -569,6 +593,7 @@ export const ImageGenerator = () => {
                   <span>Copy Prompt</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => handleSendToChat(lightboxImage)}
                   className="px-4 py-2 rounded-xl border border-sky-500/40 bg-sky-500/20 hover:bg-sky-500/30 text-xs font-bold text-sky-300 flex items-center gap-1.5 transition-colors"
                 >
@@ -576,6 +601,7 @@ export const ImageGenerator = () => {
                   <span>Send to Chat</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => handleDownload(lightboxImage.url, `zulora_${lightboxImage.id}`)}
                   className="px-4 py-2 rounded-xl azure-gradient-btn text-xs font-bold text-white flex items-center gap-1.5"
                 >

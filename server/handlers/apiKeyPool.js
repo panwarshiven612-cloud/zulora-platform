@@ -251,8 +251,9 @@ export const apiKeyPool = {
   failed(provider, index, retryAfterMs = 0) {
     const state = failures[provider].get(index);
     const count = (state?.count || 0) + 1;
-    const backoff = Math.min(15 * 60_000, 1_000 * (2 ** Math.min(count - 1, 10)));
-    failures[provider].set(index, { count, until: Date.now() + Math.max(backoff, retryAfterMs) });
+    const cappedRetry = retryAfterMs > 0 ? Math.min(retryAfterMs, 60_000) : 0;
+    const backoff = Math.min(45_000, 1_500 * (2 ** Math.min(count - 1, 5)));
+    failures[provider].set(index, { count, until: Date.now() + Math.max(backoff, cappedRetry) });
     const metric = performance[provider]?.get(index) || { successes: 0, failures: 0, averageMs: 100_000 };
     performance[provider]?.set(index, { ...metric, failures: metric.failures + 1 });
     const length = providerKeysFor(provider).length;

@@ -53,7 +53,7 @@ async function resolveUserPlanTier(uid) {
 }
 
 async function runGeminiMultimodalPass(parts, systemPrompt, userPrompt) {
-  const candidates = apiKeyPool.candidates('gemini', { includeCooling: true }).slice(0, 4);
+  const candidates = apiKeyPool.candidates('gemini', { includeCooling: true });
   for (const targetModel of ['gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']) {
     for (const { key, index } of candidates) {
       try {
