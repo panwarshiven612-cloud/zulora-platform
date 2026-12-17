@@ -247,7 +247,7 @@ export async function requestVoiceOptions(currentUser) {
 }
 
 /** Requests chat output as authenticated server-sent events with transient network & stream-drop recovery. */
-export async function requestGenerationStream(payload, currentUser, onToken, onReset, onProvider, signal, guest = false) {
+export async function requestGenerationStream(payload, currentUser, onToken, onReset, onProvider, signal, guest = false, onProgress = undefined) {
   let token = '';
   const isGuest = guest || !currentUser?.uid;
   if (currentUser?.getIdToken) {
@@ -325,6 +325,9 @@ export async function requestGenerationStream(payload, currentUser, onToken, onR
       if (event === 'provider') {
         lastRoute = { provider: value.provider || lastRoute.provider, model: value.model || lastRoute.model };
         onProvider?.(value);
+      }
+      if (event === 'progress') {
+        onProgress?.(value);
       }
       if (event === 'done') finalResult = value;
       if (event === 'error') throw new GenerationApiError(value.error || 'The streamed response failed.', value.status || 502, value);

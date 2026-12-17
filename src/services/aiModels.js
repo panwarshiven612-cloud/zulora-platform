@@ -65,8 +65,8 @@ export function isImageGenIntent(value) {
     return false;
   }
 
-  // 1. Explicit triggers: "show image", "photo of", "picture of", "generate image", "create image", "draw image"
-  if (/\b(?:show\s+(?:me\s+)?(?:an?\s+)?image|photo\s+of|picture\s+of|image\s+of|generate\s+(?:an?\s+)?image|create\s+(?:an?\s+)?image|draw\s+(?:an?\s+)?image|make\s+(?:an?\s+)?image|paint\s+(?:an?\s+)?image)\b/i.test(p)) {
+  // 1. Explicit triggers: "show image", "photo of", "picture of", "generate image", "create image", "draw image", "ai image"
+  if (/\b(?:show\s+(?:me\s+)?(?:an?\s+)?(?:ai\s+)?image|photo\s+of|picture\s+of|image\s+of|generate\s+(?:an?\s+)?(?:ai\s+|flux\s+|4k\s+|hd\s+)?(?:image|photo|picture|art|poster|wallpaper|logo)|create\s+(?:an?\s+)?(?:ai\s+|4k\s+|hd\s+)?(?:image|photo|picture|art|poster|wallpaper|logo)|draw\s+(?:an?\s+)?(?:image|picture|portrait|sketch)|make\s+(?:an?\s+)?(?:ai\s+|4k\s+|hd\s+)?(?:image|photo|picture|wallpaper|poster|logo)|paint\s+(?:an?\s+)?(?:image|picture|portrait)|imagine\s+(?:a|an)\b)\b/i.test(p)) {
     return true;
   }
 

@@ -20,6 +20,8 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { guestGate } from '../services/guestGate';
 import { webSearch } from '../services/webSearch';
+import { isImageGenIntent } from '../services/aiModels';
+import { apiRouter } from '../services/apiRouter';
 import ZuloraLogo from './ZuloraLogo';
 import GuestGateModal from './GuestGateModal';
 
@@ -83,6 +85,23 @@ export const SearchEngineView = ({ onNavigate, onSignIn }) => {
     setSearchData(null);
 
     try {
+      if (isImageGenIntent(q) && isAuthenticated) {
+        const imgRes = await apiRouter.generateImage(q, { currentUser, aspectRatio: '1:1' });
+        const imgUrl = imgRes?.url || imgRes?.imageUrl;
+        if (imgUrl) {
+          setSearchData({
+            query: q,
+            generatedImageUrl: imgUrl,
+            results: [],
+            context: '',
+            timestamp: Date.now()
+          });
+          setTimeout(() => {
+            resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 100);
+          return;
+        }
+      }
       const data = await webSearch(q);
       setSearchData({
         query: q,
@@ -311,6 +330,27 @@ export const SearchEngineView = ({ onNavigate, onSignIn }) => {
                 {searchData.results.length} verified sources
               </span>
             </div>
+
+            {/* Generated Inline Image (when prompt asked to generate an image) */}
+            {searchData.generatedImageUrl && (
+              <div className="p-5 rounded-3xl glass-pearl dark:glass-dark border border-slate-200/80 dark:border-slate-800/80 shadow-xl space-y-3">
+                <div className="overflow-hidden rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-950/5">
+                  <img src={searchData.generatedImageUrl} alt={searchData.query} className="max-h-[460px] w-full object-contain" />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <a href={searchData.generatedImageUrl} download="zulora_image.png" className="azure-gradient-btn text-white font-bold px-4 py-2 rounded-xl">
+                    Download Image
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => handleProtectedAction('Full AI Chat', '/dashboard')}
+                    className="rounded-xl border border-sky-200 px-3.5 py-2 font-semibold text-sky-600 hover:bg-sky-50"
+                  >
+                    Open in Chat Studio
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Sources Cards Carousel */}
             {searchData.results.length > 0 && (

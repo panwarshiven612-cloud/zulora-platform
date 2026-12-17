@@ -148,13 +148,13 @@ export const AuthProvider = ({ children }) => {
     setTheme(prev => (prev === 'dark' ? 'light' : 'dark'));
   };
 
-  // Reload user profile from Firestore / storage
+  // Reload user profile from Firestore / storage (bypasses 60s cache when invoked explicitly)
   const refreshProfile = useCallback(async (uid, userObj) => {
     if (!uid) return null;
     const fallback = createFallbackProfile(uid, userObj);
     try {
       const hydrated = await withTimeout((async () => {
-        const profile = await firestoreService.getUserProfile(uid, userObj);
+        const profile = await firestoreService.getUserProfile(uid, userObj, { forceRefresh: true });
         return hydratePersistentUsage(uid, completeProfile(profile, fallback));
       })(), PROFILE_TIMEOUT_MS, 'User profile loading');
       const safeProfile = completeProfile(hydrated, fallback);
@@ -178,7 +178,7 @@ export const AuthProvider = ({ children }) => {
     }
   }, []);
 
-  const recordUsage = useCallback(async (type, serverTracked = false, estimatedTokens = undefined, skipActionLimit = false) => {
+  const recordUsage = useCallback(async (type, serverTracked = false, estimatedTokens = undefined, skipActionLimit = false, liveServerUsage = null) => {
     if (!currentUser?.uid) return null;
     try {
       const profile = userProfile || {};
@@ -186,10 +186,28 @@ export const AuthProvider = ({ children }) => {
         countAction: !skipActionLimit,
         tokenLimit: firestoreService.getProfileTokenLimit(profile)
       });
+
+      if (liveServerUsage && typeof liveServerUsage === 'object' && Number.isFinite(Number(liveServerUsage.usedTokens))) {
+        setUserProfile(previous => {
+          const base = previous || createFallbackProfile(currentUser.uid, currentUser);
+          const nextUsage = {
+            ...(base.usage || {}),
+            tokenUsed: Math.max(0, Number(liveServerUsage.usedTokens) || 0),
+            ...(Number.isFinite(Number(liveServerUsage.chatCount)) ? { chatCount: Number(liveServerUsage.chatCount) } : {}),
+            ...(liveServerUsage.resetAt ? { tokenResetAt: Date.parse(String(liveServerUsage.resetAt)) || base.usage?.tokenResetAt } : {}),
+            ...(liveServerUsage.chatResetAt ? { chatResetAt: Date.parse(String(liveServerUsage.chatResetAt)) || base.usage?.chatResetAt } : {})
+          };
+          const updated = { ...base, usage: nextUsage };
+          try { localStorage.setItem(`zulora_store_user_${currentUser.uid}`, JSON.stringify(updated)); } catch { /* ignore */ }
+          return updated;
+        });
+      }
+
       if (serverTracked) {
         firestoreService.clearLocalUsage(currentUser.uid);
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('zulora-usage-updated', { detail: liveServerUsage || null }));
         const refreshed = await refreshProfile(currentUser.uid, currentUser);
-        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('zulora-usage-updated'));
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('zulora-usage-updated', { detail: liveServerUsage || null }));
         return refreshed;
       }
       const localProfile = firestoreService.recordLocalUsage(currentUser.uid, type, estimatedTokens);
@@ -404,11 +422,13 @@ export const AuthProvider = ({ children }) => {
     };
   }, [currentUser?.uid]);
 
-  const storedTier = userProfile?.planTier || userProfile?.tier || TIERS.FREE;
-  const normalizedTier = String(storedTier).toLowerCase().replace(/[ _-]/g, '');
-  const currentTier = normalizedTier.includes('ultra')
+  const tierCandidates = [userProfile?.planTier, userProfile?.tier, userProfile?.subscriptionTier, userProfile?.usage?.tier]
+    .map(value => String(value || '').toLowerCase().replace(/[ _-]/g, ''));
+  const hasUltraTier = tierCandidates.some(t => t.includes('ultra'));
+  const hasProTier = tierCandidates.some(t => t.includes('pro')) || userProfile?.isPro === true;
+  const currentTier = hasUltraTier
     ? TIERS.ULTRA
-    : normalizedTier.includes('pro') ? TIERS.PRO : TIERS.FREE;
+    : hasProTier ? TIERS.PRO : TIERS.FREE;
   const isPro = currentTier !== TIERS.FREE;
   const currentLimits = firestoreService.getProfileLimits(userProfile || {});
 

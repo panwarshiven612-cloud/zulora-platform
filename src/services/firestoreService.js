@@ -143,9 +143,10 @@ function readCachedAiBrain(uid) {
 }
 
 const getTier = profile => {
-  const tiers = [profile?.planTier, profile?.tier].map(value => String(value || '').toLowerCase().replace(/[ _-]/g, ''));
+  const tiers = [profile?.planTier, profile?.tier, profile?.subscriptionTier, profile?.usage?.tier]
+    .map(value => String(value || '').toLowerCase().replace(/[ _-]/g, ''));
   if (tiers.some(tier => tier.includes('ultra'))) return TIERS.ULTRA;
-  if (tiers.some(tier => tier.includes('pro'))) return TIERS.PRO;
+  if (tiers.some(tier => tier.includes('pro')) || profile?.isPro === true) return TIERS.PRO;
   return TIERS.FREE;
 };
 
@@ -641,14 +642,16 @@ export const firestoreService = {
    * Get or create User Profile with usage and tier tracking
    * Sends EmailJS welcome email on first registration
    */
-  async getUserProfile(uid, initialUser = {}) {
+  async getUserProfile(uid, initialUser = {}, options = {}) {
     const localKey = `${STORAGE_PREFIX}user_${uid}`;
-    const cachedRaw = localStorage.getItem(localKey);
-    if (cachedRaw) {
-      try {
-        const cached = JSON.parse(cachedRaw);
-        if (Date.now() - Number(cached._cacheUpdatedAt || 0) < PROFILE_CACHE_TTL_MS) return cached;
-      } catch { /* refresh malformed cache from Firestore */ }
+    if (!options?.forceRefresh) {
+      const cachedRaw = localStorage.getItem(localKey);
+      if (cachedRaw) {
+        try {
+          const cached = JSON.parse(cachedRaw);
+          if (Date.now() - Number(cached._cacheUpdatedAt || 0) < PROFILE_CACHE_TTL_MS) return cached;
+        } catch { /* refresh malformed cache from Firestore */ }
+      }
     }
     let profileData = null;
     let isNewUser = false;

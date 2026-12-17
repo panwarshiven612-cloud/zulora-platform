@@ -45,6 +45,7 @@ export const Sidebar = ({
 }) => {
   const { 
     currentUser, 
+    isPro,
     tier, 
     limits, 
     usage, 
@@ -78,7 +79,10 @@ export const Sidebar = ({
   useEffect(() => {
     if (!currentUser) return undefined;
     let active = true;
-    const refresh = async () => {
+    const refresh = async (event) => {
+      if (event?.detail && Number.isFinite(Number(event.detail.usedTokens))) {
+        setServerUsage(prev => ({ ...(prev || {}), ...event.detail }));
+      }
       const value = await requestLimits(currentUser);
       if (active && value) setServerUsage(value);
     };
@@ -533,7 +537,7 @@ export const Sidebar = ({
             >
               Details
             </button>
-            {tier === TIERS.FREE ? (
+            {tier === TIERS.FREE && !isPro ? (
               <button
                 onClick={() => setIsPricingModalOpen(true)}
                 className="flex-1 py-1.5 px-2 rounded-xl text-[11px] font-bold text-white azure-gradient-btn text-center"
@@ -541,8 +545,8 @@ export const Sidebar = ({
                 Upgrade 2x
               </button>
             ) : (
-              <span className="text-[10px] font-bold text-sky-500 px-2 py-1 rounded bg-sky-500/10">
-                {tier === TIERS.ULTRA ? 'Ultra 5x' : 'Pro 2x'}
+              <span className="text-[10px] font-bold text-sky-600 dark:text-sky-400 px-2.5 py-1 rounded-lg bg-sky-500/10 border border-sky-200/60 dark:border-sky-800/50">
+                {tier === TIERS.ULTRA ? 'Ultra Pro Max · Active' : 'Pro Plan · Active'}
               </span>
             )}
           </div>

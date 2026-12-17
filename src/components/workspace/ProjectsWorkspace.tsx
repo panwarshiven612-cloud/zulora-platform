@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  BookOpen,
   Code2,
   Edit3,
   ExternalLink,
@@ -12,9 +13,11 @@ import {
   Search,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { firestoreService } from '../../services/firestoreService';
+import DocsDrawer from '../chat/DocsDrawer';
 
 interface ProjectRecord {
   id: string;
@@ -26,12 +29,13 @@ interface ProjectRecord {
   kind?: string;
   updatedAt?: number;
   timestamp?: number;
-  category: 'game' | 'app' | 'search' | 'chat';
+  category: 'game' | 'app' | 'doc' | 'search' | 'chat';
   messageCount?: number;
   raw?: any;
 }
 
-const detectCategory = (item: any): 'game' | 'app' | 'search' => {
+const detectCategory = (item: any): 'game' | 'app' | 'doc' | 'search' => {
+  if (item?.kind === 'doc') return 'doc';
   const hay = `${item?.title || ''} ${item?.prompt || ''} ${item?.code || ''}`.toLowerCase();
   if (/\b(game|three\.js|webgl|canvas|joystick|arcade|racing|shooter|puzzle|3d scene)\b/.test(hay)) return 'game';
   if (item?.kind === 'search') return 'search';
@@ -50,11 +54,17 @@ export default function ProjectsWorkspace({
   const { currentUser } = useAuth();
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<'all' | 'app' | 'game' | 'chat'>('all');
+  const [filter, setFilter] = useState<'all' | 'app' | 'game' | 'doc' | 'chat'>('all');
   const [queryText, setQueryText] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [notice, setNotice] = useState('');
+  const [docPreview, setDocPreview] = useState<ProjectRecord | null>(null);
+  const [newProjOpen, setNewProjOpen] = useState(false);
+  const [newProjTitle, setNewProjTitle] = useState('');
+  const [newProjType, setNewProjType] = useState<'app' | 'game' | 'doc'>('app');
+  const [newProjBrief, setNewProjBrief] = useState('');
+  const [savingNewProj, setSavingNewProj] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!currentUser?.uid) {
@@ -80,7 +90,7 @@ export default function ProjectsWorkspace({
           model: p.model || '',
           kind: p.kind || 'project',
           updatedAt: Number(p.updatedAt || p.timestamp || Date.now()),
-          category: detectCategory(p) === 'game' ? 'game' : 'app',
+          category: detectCategory(p),
           raw: p,
         }));
 
@@ -125,10 +135,52 @@ export default function ProjectsWorkspace({
       onOpenChatSession?.(proj.raw);
       return;
     }
+    if (proj.category === 'doc') {
+      setDocPreview(proj);
+      return;
+    }
     if (currentUser?.uid && proj.raw) {
       firestoreService.setActiveCodeProject(currentUser.uid, proj.raw);
     }
     onOpenCodeStudio?.();
+  };
+
+  const handleCreateProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newProjTitle.trim();
+    if (!title || !currentUser?.uid) return;
+    setSavingNewProj(true);
+    try {
+      const brief = newProjBrief.trim() || `${title} — ${newProjType === 'game' ? 'Interactive 3D/Mobile Game build' : newProjType === 'doc' ? 'Technical Specification & Architecture Document' : 'Responsive Web Application'}`;
+      const starterCode = newProjType === 'doc'
+        ? `# ${title}\n\n## Overview\n${brief}\n\n## Architecture & Milestones\n- Phase 1: Core setup & validation\n- Phase 2: Execution & QA\n`
+        : `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n  <title>${title}</title>\n</head>\n<body style="font-family:system-ui,sans-serif;padding:24px;background:#f8fafc;color:#0f172a">\n  <h1>${title}</h1>\n  <p>${brief}</p>\n</body>\n</html>`;
+      const saved = await firestoreService.saveCodeProject(currentUser.uid, {
+        title,
+        prompt: brief,
+        code: starterCode,
+        kind: newProjType === 'doc' ? 'doc' : 'project',
+        model: 'Zulora Projects',
+        updatedAt: Date.now()
+      });
+      setProjects(prev => [{
+        id: saved?.id || `proj_${Date.now()}`,
+        title,
+        prompt: brief,
+        code: starterCode,
+        kind: newProjType === 'doc' ? 'doc' : 'project',
+        model: 'Zulora Projects',
+        updatedAt: Date.now(),
+        category: newProjType,
+        raw: saved || { title, prompt: brief, code: starterCode, kind: newProjType === 'doc' ? 'doc' : 'project' }
+      }, ...prev]);
+      setNewProjOpen(false);
+      setNewProjTitle('');
+      setNewProjBrief('');
+      setNotice(`Created "${title}".`);
+    } finally {
+      setSavingNewProj(false);
+    }
   };
 
   const handleRenameSubmit = async (proj: ProjectRecord) => {
@@ -182,13 +234,22 @@ export default function ProjectsWorkspace({
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
             </button>
+            {currentUser?.uid && (
+              <button
+                type="button"
+                onClick={() => setNewProjOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl azure-gradient-btn px-4 py-2 text-xs font-bold text-white shadow-sm"
+              >
+                <Plus className="h-3.5 w-3.5" /> New Project
+              </button>
+            )}
             {onNewChat && (
               <button
                 type="button"
                 onClick={onNewChat}
-                className="inline-flex items-center gap-1.5 rounded-xl azure-gradient-btn px-4 py-2 text-xs font-bold text-white shadow-sm"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-bold text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
               >
-                <Plus className="h-3.5 w-3.5" /> New Project
+                <Sparkles className="h-3.5 w-3.5" /> Build in AI Chat
               </button>
             )}
           </div>
@@ -200,6 +261,7 @@ export default function ProjectsWorkspace({
               { id: 'all', label: `All (${projects.length})` },
               { id: 'app', label: 'Apps & Websites' },
               { id: 'game', label: '3D & Games' },
+              { id: 'doc', label: 'Docs & Specs' },
               { id: 'chat', label: 'Chat Workspaces' },
             ].map(tab => (
               <button
@@ -251,7 +313,7 @@ export default function ProjectsWorkspace({
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {filtered.map(proj => {
-              const Icon = proj.category === 'game' ? Gamepad2 : proj.category === 'chat' ? MessageSquare : Globe;
+              const Icon = proj.category === 'game' ? Gamepad2 : proj.category === 'doc' ? BookOpen : proj.category === 'chat' ? MessageSquare : Globe;
               return (
                 <article
                   key={proj.id}
@@ -263,7 +325,7 @@ export default function ProjectsWorkspace({
                         <Icon className="h-4 w-4" />
                       </span>
                       <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                        {proj.category === 'game' ? '3D / Game' : proj.category === 'chat' ? `${proj.messageCount || 0} msgs` : 'App / Web'}
+                        {proj.category === 'game' ? '3D / Game' : proj.category === 'doc' ? 'Doc / Spec' : proj.category === 'chat' ? `${proj.messageCount || 0} msgs` : 'App / Web'}
                       </span>
                     </div>
 
@@ -298,8 +360,8 @@ export default function ProjectsWorkspace({
                       onClick={() => handleOpen(proj)}
                       className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-sky-600"
                     >
-                      {proj.category === 'chat' ? <MessageSquare className="h-3.5 w-3.5" /> : <Code2 className="h-3.5 w-3.5" />}
-                      {proj.category === 'chat' ? 'Resume Chat' : 'Open Studio'}
+                      {proj.category === 'chat' ? <MessageSquare className="h-3.5 w-3.5" /> : proj.category === 'doc' ? <BookOpen className="h-3.5 w-3.5" /> : <Code2 className="h-3.5 w-3.5" />}
+                      {proj.category === 'chat' ? 'Resume Chat' : proj.category === 'doc' ? 'Read Doc' : 'Open Studio'}
                       <ExternalLink className="h-3 w-3" />
                     </button>
                     <div className="flex items-center gap-1">
@@ -330,6 +392,75 @@ export default function ProjectsWorkspace({
           </div>
         )}
       </div>
+
+      {newProjOpen && (
+        <div
+          className="fixed inset-0 z-[120] grid place-items-center bg-slate-950/55 p-4 backdrop-blur-xs"
+          onMouseDown={e => { if (e.target === e.currentTarget) setNewProjOpen(false); }}
+        >
+          <form
+            onSubmit={handleCreateProject}
+            className="w-full max-w-md space-y-4 rounded-3xl border border-sky-200/80 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white">Create New Project</h2>
+              <button type="button" onClick={() => setNewProjOpen(false)} className="rounded-lg p-1 text-slate-400 hover:text-slate-700">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {([
+                ['app', 'Web App'],
+                ['game', '3D / Game'],
+                ['doc', 'Doc / Spec']
+              ] as const).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setNewProjType(val)}
+                  className={`rounded-xl border px-3 py-2 text-xs font-bold ${
+                    newProjType === val
+                      ? 'border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
+                      : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <input
+              required
+              value={newProjTitle}
+              onChange={e => setNewProjTitle(e.target.value)}
+              placeholder="Project title..."
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            />
+            <textarea
+              rows={3}
+              value={newProjBrief}
+              onChange={e => setNewProjBrief(e.target.value)}
+              placeholder="Brief goals or requirements..."
+              className="w-full resize-none rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            />
+            <button
+              type="submit"
+              disabled={savingNewProj || !newProjTitle.trim()}
+              className="w-full rounded-xl azure-gradient-btn py-2.5 text-xs font-bold text-white disabled:opacity-60"
+            >
+              {savingNewProj ? 'Creating...' : 'Save to Projects'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      <DocsDrawer
+        isOpen={Boolean(docPreview)}
+        onClose={() => setDocPreview(null)}
+        title={docPreview?.title || 'Project Doc'}
+        content={docPreview?.code || docPreview?.prompt || ''}
+        model={docPreview?.model || 'Zulora Docs'}
+        uid={currentUser?.uid}
+      />
     </div>
   );
 }

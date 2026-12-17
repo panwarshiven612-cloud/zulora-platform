@@ -20,7 +20,7 @@ const TAB_CONFIG = [
 
 const Navbar = ({ activeTab, setActiveTab, onOpenMobileSidebar, onOpenSettings, onNewChat, onOpenVoiceAssistant, guestMode = false, onSignIn }) => {
   const {
-    currentUser, theme, toggleTheme, logout, tier,
+    currentUser, isPro, theme, toggleTheme, logout, tier,
     setIsUsageModalOpen, setIsPricingModalOpen, userProfile,
   } = useAuth();
   const isAdmin = Boolean(currentUser?.email && ADMIN_EMAILS.includes(currentUser.email));
@@ -132,7 +132,7 @@ const Navbar = ({ activeTab, setActiveTab, onOpenMobileSidebar, onOpenSettings, 
           </button>}
 
           {/* Upgrade / Tier Badge */}
-          {!guestMode && (tier === 'free' ? (
+          {!guestMode && (tier === 'free' && !isPro ? (
             <button
               onClick={() => setIsPricingModalOpen(true)}
               className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg azure-gradient-btn text-white text-xs font-semibold shadow-sm"
@@ -199,7 +199,7 @@ const Navbar = ({ activeTab, setActiveTab, onOpenMobileSidebar, onOpenSettings, 
                     className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60 hover:text-sky-500 dark:hover:text-sky-400 transition-all">
                     <BarChart3 className="w-4 h-4 text-sky-500" /> View Usage
                   </button>
-                  {tier === 'free' && (
+                  {tier === 'free' && !isPro && (
                     <button onClick={() => { setIsPricingModalOpen(true); setProfileMenuOpen(false); }}
                       className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60 hover:text-amber-500 transition-all">
                       <Crown className="w-4 h-4 text-amber-500" /> Upgrade to Pro

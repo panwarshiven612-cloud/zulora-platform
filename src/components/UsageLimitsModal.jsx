@@ -39,7 +39,7 @@ function formatRemaining(value, now) {
 }
 
 export default function UsageLimitsModal({ isOpen, onClose }) {
-  const { currentUser, userProfile, tier, usage, setIsPricingModalOpen } = useAuth();
+  const { currentUser, userProfile, isPro, tier, usage, setIsPricingModalOpen } = useAuth();
   const [status, setStatus] = useState(() => localStatus(usage, tier));
   const [now, setNow] = useState(Date.now());
   const [refreshing, setRefreshing] = useState(false);
@@ -153,7 +153,13 @@ export default function UsageLimitsModal({ isOpen, onClose }) {
           <div className="rounded-2xl border border-white/10 bg-white/[.025] p-4"><Crown className="mb-2 text-violet-200" size={18} /><p className="text-sm font-semibold">Pro</p><p className="mt-1 text-xs text-slate-400">More room for daily work</p></div>
           <div className="rounded-2xl border border-white/10 bg-white/[.025] p-4"><Check className="mb-2 text-cyan-200" size={18} /><p className="text-sm font-semibold">Rolling refresh</p><p className="mt-1 text-xs text-slate-400">Credits refresh over four hours</p></div>
         </div>
-        <button onClick={openPricing} className="relative mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-violet-500 via-blue-500 to-cyan-400 px-4 py-3 text-sm font-bold shadow-lg shadow-violet-900/30 transition hover:brightness-110"><Sparkles size={16} /> {blocked ? 'Explore upgrade options' : 'View plans'}</button>
+        {(tier === 'free' && !isPro) || blocked ? (
+          <button onClick={openPricing} className="relative mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-violet-500 via-blue-500 to-cyan-400 px-4 py-3 text-sm font-bold shadow-lg shadow-violet-900/30 transition hover:brightness-110"><Sparkles size={16} /> {blocked ? 'Explore upgrade options' : 'Upgrade to Pro'}</button>
+        ) : (
+          <div className="relative mt-5 flex w-full items-center justify-center gap-2 rounded-2xl border border-emerald-400/30 bg-emerald-500/15 px-4 py-3 text-sm font-bold text-emerald-200">
+            <Crown size={16} /> {tier === 'ultra' ? 'Ultra Pro Max Active' : 'Pro Plan Active'}{daysLeft !== null ? ` · ${daysLeft} days left` : ''}
+          </div>
+        )}
       </section>
     </div>
   );

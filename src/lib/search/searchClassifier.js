@@ -17,7 +17,7 @@ const LIVE_FACT_OR_NEWS_REGEX = /\b(?:latest|today|yesterday|tonight|this\s+week
 
 const PRODUCT_SHOPPING_REGEX = /\b(?:best\s+(?:laptops?|phones?|smartphones?|tablets?|monitors?|headphones?|earbuds?|cameras?|watches?|pcs?|gpus?)|(?:laptops?|phones?|smartphones?)\s+under\s+[₹$€£]?\d[\d,k]*|budget\s+(?:laptops?|phones?|smartphones?|pcs?|builds?)|top\s+\d+\s+(?:laptops?|phones?|smartphones?|products?|websites?|tools?))\b/i;
 
-const REAL_WEB_IMAGE_REGEX = /\b(?:real\s+(?:[\w-]+\s+){0,2}(?:photos?|pictures?|images?|pics?|snapshots?)|(?:original|actual|authentic|nasa|spacex|wikipedia|google|live|web|internet)\s+(?:[\w-]+\s+){0,2}(?:photos?|pictures?|images?)|photo\s*realistic\s+like\s+original|(?:show|find|get|fetch|give)\s+(?:me\s+)?(?:real\s+)?(?:photos?|pictures?|images?)\s+(?:of|from)\b)/i;
+const REAL_WEB_IMAGE_REGEX = /\b(?:real\s+(?:[\w-]+\s+){0,2}(?:photos?|pictures?|images?|pics?|snapshots?)|(?:original|actual|authentic|nasa|spacex|wikipedia|google|live|web|internet)\s+(?:[\w-]+\s+){0,2}(?:photos?|pictures?|images?)|photo\s*realistic\s+like\s+original|(?:show|find|get|fetch|give)\s+(?:me\s+)?(?:real|actual|original|live|web)\s+(?:photos?|pictures?|images?)\s+(?:of|from)\b)/i;
 
 const KNOWN_TLDS = '(?:com|org|net|io|ai|in|co|dev|app|edu|gov|info|biz|me|tv|xyz|uk|us|de|fr|jp|ca|au|tech|cloud|online|site|store|blog)';
 

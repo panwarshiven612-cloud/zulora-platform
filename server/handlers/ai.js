@@ -782,8 +782,8 @@ async function tryOpenAiProvider(provider, messages, options = {}) {
   };
   const config = configs[provider];
   if (!config) return null;
-  const keys = apiKeyPool.candidates(provider, { includeCooling: Boolean(options.includeCoolingKeys) }).slice(0, 3);
-  const firstTokenTimeoutMs = options.timeoutMs || (options.coding ? 18_000 : 10_000);
+  const keys = apiKeyPool.candidates(provider, { includeCooling: Boolean(options.includeCoolingKeys) });
+  const firstTokenTimeoutMs = options.timeoutMs || (options.coding ? 18_000 : 12_000);
   const requestedTokens = Number(options.maxTokens) || (options.coding ? 32_768 : 16_384);
 
   for (const modelName of config.models.slice(0, 5)) {
@@ -888,16 +888,33 @@ async function tryGemini(messages, options = {}) {
   const firstTokenTimeoutMs = options.timeoutMs || (model === 'gemini-4-hydrogen' ? 42_000 : isHeavy ? 32_000 : 8_000);
   const maxOutputTokens = options.maxTokens || (isHeavy ? CODE_GENERATION_MAX_TOKENS : 16_384);
 
+  const streamTimeoutMs = isHeavy ? 45_000 : 28_000;
   let sawModelNotFound = false;
   let partialTextCarried = '';
   let carriedUsage = null;
   let lastSuccessfulIndex = 0;
-  for (const { key, index } of keys) {
+  const extractGeminiPartText = partsList => {
+    const arr = Array.isArray(partsList) ? partsList : [];
+    const nonThought = arr.filter(part => !part?.thought).map(part => part?.text || '').join('');
+    return nonThought || arr.map(part => part?.text || '').join('');
+  };
+  for (let candidatePos = 0; candidatePos < keys.length; candidatePos += 1) {
+    const { key, index } = keys[candidatePos];
     const startedAt = Date.now();
     let totalAccumulatedText = partialTextCarried;
+    let attemptUsageSnapshot = null;
     const isKeyResume = Boolean(partialTextCarried.length > 0);
     const turnStreamState = options.streamState || { sent: false };
     try {
+      if (candidatePos > 0) {
+        options.onProgress?.({
+          label: isKeyResume
+            ? `Rotating to Key #${index + 1} (${model}) & resuming from checkpoint...`
+            : `Switching to backup Key #${index + 1} (${model})...`,
+          status: 'running',
+          detail: isKeyResume ? `${partialTextCarried.length.toLocaleString()} chars preserved` : undefined
+        });
+      }
       const endpoint = options.stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
       const invokeGeminiTurn = async (turnContents, isContinuation = false) => {
         const localStreamState = { sent: false };
@@ -909,7 +926,7 @@ async function tryGemini(messages, options = {}) {
             ...(options.enableWebSearch && !parts.length && !isContinuation ? { tools: [{ google_search: {} }] } : {}),
             generationConfig: { temperature: 0.7, maxOutputTokens }
           })
-        }, options.stream ? firstTokenTimeoutMs : 35_000, 1);
+        }, options.stream ? firstTokenTimeoutMs : 38_000, 1);
         return { response, localStreamState };
       };
 
@@ -932,7 +949,7 @@ async function tryGemini(messages, options = {}) {
           let groundingMetadata;
           text = await readProviderEventStream(
             response,
-            event => event.candidates?.[0]?.content?.parts?.map(part => part.text || '').join(''),
+            event => extractGeminiPartText(event.candidates?.[0]?.content?.parts),
             token => {
               totalAccumulatedText += token;
               partialTextCarried = totalAccumulatedText;
@@ -941,16 +958,19 @@ async function tryGemini(messages, options = {}) {
               options.onToken?.(token);
             },
             { sent: false },
-            usage => { usageMetadata = mergeGeminiUsage(usageMetadata, usage); },
+            usage => {
+              usageMetadata = mergeGeminiUsage(usageMetadata, usage);
+              attemptUsageSnapshot = usageMetadata;
+            },
             value => { groundingMetadata = value; },
             reason => { finishReason = reason; },
-            { firstTokenTimeoutMs, chunkTimeoutMs: 35_000 }
+            { firstTokenTimeoutMs, chunkTimeoutMs: streamTimeoutMs }
           );
           data = { usageMetadata, candidates: [{ groundingMetadata, finishReason }] };
           if (!totalAccumulatedText && text) totalAccumulatedText = text;
         } else {
           data = await response.json();
-          text = data.candidates?.[0]?.content?.parts?.map(part => part.text || '').join('').trim();
+          text = extractGeminiPartText(data.candidates?.[0]?.content?.parts).trim();
           finishReason = data.candidates?.[0]?.finishReason || '';
           totalAccumulatedText = isKeyResume ? `${partialTextCarried}${text}` : text;
         }
@@ -962,10 +982,15 @@ async function tryGemini(messages, options = {}) {
         const chunks = grounding.groundingChunks || [];
         const sources = chunks.map(chunk => chunk.web && ({ title: chunk.web.title || chunk.web.uri, url: chunk.web.uri })).filter(Boolean);
 
-        // Auto-continue seamlessly up to 2 times if long generation (websites/portfolios/research) hits MAX_TOKENS
+        // Auto-continue seamlessly up to 3 times if long generation (websites/3D games/animations/research) hits MAX_TOKENS
         let contAttempt = 0;
-        while (finishReason === 'MAX_TOKENS' && isHeavy && totalAccumulatedText.length > 200 && contAttempt < 2 && !options.signal?.aborted) {
+        while (finishReason === 'MAX_TOKENS' && isHeavy && totalAccumulatedText.length > 200 && contAttempt < 3 && !options.signal?.aborted) {
           contAttempt += 1;
+          options.onProgress?.({
+            label: `Continuing long build seamlessly (segment ${contAttempt + 1})...`,
+            status: 'running',
+            detail: `${totalAccumulatedText.length.toLocaleString()} chars generated`
+          });
           const tail = totalAccumulatedText.slice(-3_500);
           const contContents = [
             ...baseContents,
@@ -981,7 +1006,7 @@ async function tryGemini(messages, options = {}) {
               let contUsage = null;
               contText = await readProviderEventStream(
                 contRes,
-                event => event.candidates?.[0]?.content?.parts?.map(part => part.text || '').join(''),
+                event => extractGeminiPartText(event.candidates?.[0]?.content?.parts),
                 token => {
                   totalAccumulatedText += token;
                   partialTextCarried = totalAccumulatedText;
@@ -992,13 +1017,13 @@ async function tryGemini(messages, options = {}) {
                 usage => { contUsage = mergeGeminiUsage(contUsage, usage); },
                 undefined,
                 reason => { contFinish = reason; },
-                { firstTokenTimeoutMs, chunkTimeoutMs: 35_000 }
+                { firstTokenTimeoutMs, chunkTimeoutMs: streamTimeoutMs }
               );
               if (contUsage) latestUsage = sumGeminiUsage(latestUsage, contUsage);
               if (contText && !totalAccumulatedText.endsWith(contText)) totalAccumulatedText += contText;
             } else {
               const contData = await contRes.json();
-              contText = contData.candidates?.[0]?.content?.parts?.map(part => part.text || '').join('') || '';
+              contText = extractGeminiPartText(contData.candidates?.[0]?.content?.parts) || '';
               contFinish = contData.candidates?.[0]?.finishReason || '';
               if (contData.usageMetadata) latestUsage = sumGeminiUsage(latestUsage, contData.usageMetadata);
               if (!contText) break;
@@ -1039,6 +1064,9 @@ async function tryGemini(messages, options = {}) {
       if (options.signal?.aborted) throw error;
       console.warn(`Google Gemini (${model}) text request failed on Key #${index + 1}:`, error.message);
       apiKeyPool.failed('gemini', index);
+      if (attemptUsageSnapshot) {
+        carriedUsage = sumGeminiUsage(carriedUsage, attemptUsageSnapshot);
+      }
       if (totalAccumulatedText.trim().length > partialTextCarried.trim().length) {
         partialTextCarried = totalAccumulatedText;
       }
@@ -1133,6 +1161,10 @@ async function tryGeminiWithModelFallback(messages, options = {}) {
   // Pass 2: Pre-token failover to secondary Gemini tier when ALL keys on primary exhausted cleanly
   for (const model of fallbackList.filter(m => m !== preferredModel)) {
     if (options.stream && options.streamState?.sent) break;
+    options.onProgress?.({
+      label: `Primary keys busy — rotating cleanly to ${model}...`,
+      status: 'running'
+    });
     const result = await tryGemini(messages, {
       ...options,
       model,
@@ -1285,7 +1317,16 @@ async function generateChat(body, streamOptions = {}) {
         streamOptions.onToken(instantText);
         if (streamOptions.streamState) streamOptions.streamState.sent = true;
       }
-      return { text: instantText, provider: 'Zulora 3.5 Flash Lite', model: 'gemini-3.5-flash-lite' };
+      return {
+        text: instantText,
+        provider: 'Zulora 3.5 Flash Lite',
+        model: 'gemini-3.5-flash-lite',
+        tokenUsage: {
+          inputTokens: Math.max(1, Math.ceil(latestUserPrompt.length / 4)),
+          outputTokens: Math.max(1, Math.ceil(instantText.length / 4)),
+          totalTokens: Math.max(2, Math.ceil((latestUserPrompt.length + instantText.length) / 4))
+        }
+      };
     }
   }
 
@@ -1422,6 +1463,12 @@ async function generateChat(body, streamOptions = {}) {
     const isFallbackProvider = providerIdx > 0 && strictModel;
     // Never switch away from the user's selected model mid-response if tokens have already streamed
     if (providerIdx > 0 && streamOptions.streamState?.sent) break;
+    if (providerIdx > 0) {
+      streamOptions.onProgress?.({
+        label: `Switching cleanly to ${provider.toUpperCase()} cluster...`,
+        status: 'running'
+      });
+    }
     try {
       const result = provider === 'gemini'
         ? await tryGeminiWithModelFallback(messages, {
@@ -2267,6 +2314,7 @@ export default async function handler(req, res) {
               sendEvent('provider', activeProvider);
             }
           },
+          onProgress: progress => sendEvent('progress', progress),
           onToken: tokenValue => {
             const providerKey = `${activeProvider.provider}:${activeProvider.model}`;
             if (providerKey !== announcedProvider) {

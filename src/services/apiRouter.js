@@ -791,7 +791,7 @@ export const apiRouter = {
         }, () => {
           emittedStreamTokens = false;
           options.onReset?.();
-        }, route => options.onProvider?.(route), options.signal, Boolean(options.guestMode && !options.currentUser?.uid))
+        }, route => options.onProvider?.(route), options.signal, Boolean(options.guestMode && !options.currentUser?.uid), progress => options.onProgress?.(progress))
         : await requestGeneration('chat', chatPayload, options.currentUser, '/api/chat', options.signal);
       if (serverResult?.text || (emittedStreamTokens && serverResult)) {
         const mergedSources = (Array.isArray(serverResult?.sources) && serverResult.sources.length)
@@ -800,11 +800,21 @@ export const apiRouter = {
         const mergedImages = (Array.isArray(serverResult?.images) && serverResult.images.length)
           ? serverResult.images
           : webImages;
+        const safeFallbackIn = Math.max(1, Math.ceil(Math.min(String(prompt || '').length, 24_000) / 4));
+        const safeFallbackOut = Math.max(1, Math.ceil(String(serverResult?.text || '').length / 4));
+        const rawTok = serverResult?.tokenUsage || {};
+        const normIn = Number(rawTok.inputTokens) || safeFallbackIn;
+        const normOut = Number(rawTok.outputTokens) || safeFallbackOut;
         const streamOutput = {
           text: serverResult?.text || '',
           model: serverResult?.model || (requestedTier === 'auto' ? autoTier : requestedTier),
           provider: serverResult?.provider || 'Zulora AI',
-          ...(serverResult?.tokenUsage ? { tokenUsage: serverResult.tokenUsage } : {}),
+          ...(serverResult?.usage ? { usage: serverResult.usage } : {}),
+          tokenUsage: {
+            inputTokens: normIn,
+            outputTokens: normOut,
+            totalTokens: Number(rawTok.totalTokens) || (normIn + normOut)
+          },
           ...(mergedSources.length ? { sources: mergedSources } : {}),
           ...(mergedImages.length ? { images: mergedImages } : {})
         };
