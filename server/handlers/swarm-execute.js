@@ -120,8 +120,11 @@ async function callGeminiSwarm({
   let carriedOutputTokens = 0;
 
   for (const model of modelCandidates) {
+    let attemptsOnModel = 0;
     for (const { key, index } of candidates) {
       if (signal?.aborted) throw new DOMException('Swarm stopped by user.', 'AbortError');
+      if (attemptsOnModel >= 7) break;
+      attemptsOnModel += 1;
       const endpoint = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
       const resumeMode = Boolean(carriedPartial.length > 0);
       const turnContents = resumeMode
@@ -319,9 +322,11 @@ export default async function handler(req, res) {
   const fastPlannerModels = ['gemini-3.6-flash', 'gemini-3.5-flash-lite'];
   const requestedModel = String(body.model || '').toLowerCase();
   const buildModelCandidates = isPro
-    ? (requestedModel.includes('3.8')
-        ? ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.6-flash']
-        : ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash'])
+    ? (requestedModel.includes('helium')
+        ? ['gemini-helium', 'gemini-3.8-flash', 'gemini-3.6-flash']
+        : requestedModel.includes('3.8')
+          ? ['gemini-3.8-flash', 'gemini-3.6-flash']
+          : ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash'])
     : ['gemini-3.6-flash', 'gemini-3.5-flash-lite'];
   const synthesisMaxTokens = isPro ? 65_536 : 16_384;
 

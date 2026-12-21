@@ -17,7 +17,6 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { firestoreService } from '../../services/firestoreService';
-import DocsDrawer from '../chat/DocsDrawer';
 
 interface ProjectRecord {
   id: string;
@@ -453,14 +452,39 @@ export default function ProjectsWorkspace({
         </div>
       )}
 
-      <DocsDrawer
-        isOpen={Boolean(docPreview)}
-        onClose={() => setDocPreview(null)}
-        title={docPreview?.title || 'Project Doc'}
-        content={docPreview?.code || docPreview?.prompt || ''}
-        model={docPreview?.model || 'Zulora Docs'}
-        uid={currentUser?.uid}
-      />
+      {docPreview && (
+        <div
+          className="fixed inset-0 z-[122] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+          onMouseDown={e => { if (e.target === e.currentTarget) setDocPreview(null); }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={docPreview.title || 'Project Preview'}
+            className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#0c1222]"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+              <div className="min-w-0">
+                <h2 className="truncate text-sm font-extrabold text-slate-900 dark:text-white">{docPreview.title || 'Project Preview'}</h2>
+                {docPreview.model && <p className="text-[11px] text-slate-400">{docPreview.model}</p>}
+              </div>
+              <button
+                type="button"
+                onClick={() => setDocPreview(null)}
+                aria-label="Close preview"
+                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5">
+              <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-slate-700 dark:text-slate-200">
+                {docPreview.code || docPreview.prompt || 'No content saved yet.'}
+              </pre>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

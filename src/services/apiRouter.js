@@ -84,19 +84,43 @@ const providerSystemPrompt = options => [
 export const MODEL_TIERS = {
   auto: {
     id: 'auto',
-    label: 'Auto (Smart Route)',
+    label: 'Auto (Smart Adaptive)',
     shortLabel: 'Auto',
-    description: 'Automatically selects a fast model or coding model',
+    description: 'Automatically selects the optimal Zulora engine',
     badge: '✦',
     color: 'text-sky-500',
     geminiModel: 'gemini-3.8-flash',
     groqModel: GROQ_MODELS.primary,
-    maxTokens: 8192,
+    maxTokens: 65536,
+    tier: 'free',
+  },
+  'gemini-4-hydrogen': {
+    id: 'gemini-4-hydrogen',
+    label: 'Zulora 4 Hydrogen',
+    shortLabel: '4 Hydrogen',
+    description: 'Flagship deep-build engine (65k tokens)',
+    badge: 'Flagship',
+    color: 'text-violet-500',
+    geminiModel: 'gemini-4-hydrogen',
+    groqModel: GROQ_MODELS.primary,
+    maxTokens: 65536,
+    tier: 'free',
+  },
+  'gemini-helium': {
+    id: 'gemini-helium',
+    label: 'Zulora Helium',
+    shortLabel: 'Helium',
+    description: 'Flagship deep-reasoning & 3D architecture engine (65k tokens)',
+    badge: 'Flagship',
+    color: 'text-sky-500',
+    geminiModel: 'gemini-helium',
+    groqModel: GROQ_MODELS.primary,
+    maxTokens: 65536,
     tier: 'free',
   },
   'gemini-3.8-flash': {
     id: 'gemini-3.8-flash',
-    label: 'Gemini 3.8 Flash',
+    label: 'Zulora 3.8 Flash',
     shortLabel: '3.8 Flash',
     description: 'High capacity 65k token budget for coding, web apps & motion graphics',
     badge: '65k Tokens',
@@ -108,31 +132,31 @@ export const MODEL_TIERS = {
   },
   'gemini-3.5-flash-lite': {
     id: 'gemini-3.5-flash-lite',
-    label: 'Gemini 3.5 Flash-Lite',
+    label: 'Zulora 3.5 Flash Lite',
     shortLabel: '3.5 Lite',
     description: 'Lightweight, highly optimized engine for everyday queries',
     badge: '⚡',
     color: 'text-emerald-500',
     geminiModel: 'gemini-3.5-flash-lite',
     groqModel: GROQ_MODELS.primary,
-    maxTokens: 8192,
+    maxTokens: 16384,
     tier: 'free',
   },
   'gemini-3.6-flash': {
     id: 'gemini-3.6-flash',
-    label: 'Gemini 3.6 Flash',
+    label: 'Zulora 3.6 Flash',
     shortLabel: '3.6 Flash',
     description: 'High throughput with strong reasoning across text and images',
     badge: '⚡',
     color: 'text-sky-400',
     geminiModel: 'gemini-3.6-flash',
     groqModel: GROQ_MODELS.primary,
-    maxTokens: 8192,
+    maxTokens: 32768,
     tier: 'free',
   },
   'gemini-3.1-flash-lite': {
     id: 'gemini-3.1-flash-lite',
-    label: 'Gemini 3.1 Flash-Lite',
+    label: 'Zulora 3.1 Flash Lite',
     shortLabel: '3.1 Lite',
     description: 'Rapid real-time token streaming and responsive search',
     badge: '⚡',
@@ -144,8 +168,8 @@ export const MODEL_TIERS = {
   },
   'gemini-2.5-pro': {
     id: 'gemini-2.5-pro',
-    label: 'Gemini 2.5 Pro',
-    shortLabel: '2.5 Pro',
+    label: 'Zulora Pro Engine',
+    shortLabel: 'Pro',
     description: 'Advanced reasoning, full-stack code synthesis & complex problem solving',
     badge: '🧠',
     color: 'text-purple-500',
@@ -156,21 +180,21 @@ export const MODEL_TIERS = {
   },
   groq: {
     id: 'groq',
-    label: 'Zulora Turbo Speed',
-    shortLabel: 'Turbo Speed',
-    description: 'Fast Groq LPU responses with Gemini backup routes',
+    label: 'Zulora Turbo LPU',
+    shortLabel: 'Turbo LPU',
+    description: 'Ultra-fast hardware LPU acceleration',
     badge: '⚡',
     color: 'text-orange-500',
     geminiModel: 'gemini-3.8-flash',
     groqModel: GROQ_MODELS.primary,
-    maxTokens: 8192,
+    maxTokens: 32768,
     tier: 'free',
   },
   cerebras: {
     id: 'cerebras',
-    label: 'Cerebras Ultra Speed',
-    shortLabel: 'Cerebras',
-    description: 'Wafer-scale accelerated inference via Cerebras',
+    label: 'Zulora Hyper Speed',
+    shortLabel: 'Hyper',
+    description: 'Accelerated wafer-scale inference',
     badge: '⚡',
     color: 'text-rose-500',
     geminiModel: 'gemini-3.8-flash',
@@ -373,6 +397,7 @@ const normalizeModelPreference = value => {
   if (modelId) return modelId;
   const selected = raw.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
   if (selected.includes('hydrogen') || selected === '4 hydrogen') return 'gemini-4-hydrogen';
+  if (selected.includes('helium')) return 'gemini-helium';
   if (selected === 'think' || selected.includes('thinking') || selected.includes('3.5 pro ultra') || selected.includes('pro ultra') || /zulora 3\.1 pro(?: ultra)?/.test(selected) || ['high reason', 'high reasoning', 'reasoning'].includes(selected)) return 'gemini-3.8-flash';
   if (selected === 'gemini 3.8 flash' || selected === 'zulora 3.8 flash' || selected === 'zulora 3.8' || selected === 'gemini 3.8' || selected === 'flash' || selected.includes('gemini flash') || selected.includes('zulora flash')) return 'gemini-3.8-flash';
   if (selected === 'gemini 3.6 flash' || selected === 'zulora 3.6 flash' || selected === 'zulora 3.6' || selected === 'gemini 3.6') return 'gemini-3.6-flash';
@@ -475,13 +500,13 @@ const tryGeminiKey = async (key, prompt, contextMessages, tier = 'pro', options 
     );
 
     if (res.ok) {
-      options.onProvider?.({ provider: 'Google Gemini', model });
+      options.onProvider?.({ provider: 'Zulora AI', model: tierConfig.label || 'Zulora AI' });
       const text = await readOpenAiText(res, options);
       if (text && text.trim().length > 0) {
         return {
           text,
-          model: `Gemini ${model.replace('gemini-', '').replace('-', ' ')}`,
-          provider: 'Google Gemini'
+          model: tierConfig.label || model,
+          provider: 'Zulora AI'
         };
       }
     }
@@ -530,16 +555,16 @@ const tryGeminiKey = async (key, prompt, contextMessages, tier = 'pro', options 
     throw new Error(`Gemini HTTP ${nativeRes.status}: ${errData.error?.message || nativeRes.statusText}`);
   }
 
-  options.onProvider?.({ provider: 'Google Gemini', model });
+  options.onProvider?.({ provider: 'Zulora AI', model: tierConfig.label || 'Zulora AI' });
   const text = options.onToken
     ? await readClientEventStream(nativeRes, event => event.candidates?.[0]?.content?.parts?.map(part => part.text || '').join(''), options)
     : (await nativeRes.json()).candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text || text.trim().length === 0) throw new Error('Gemini empty candidate response');
+  if (!text || text.trim().length === 0) throw new Error('Engine returned empty output');
 
   return {
     text,
-    model: `Gemini ${model.replace('gemini-', '').replace('-', ' ')}`,
-    provider: 'Google Gemini'
+    model: tierConfig.label || model,
+    provider: 'Zulora AI'
   };
 };
 
@@ -548,11 +573,13 @@ async function tryGeminiKeyWaterfall(prompt, contextMessages, preferredModel, op
   if (!keys.length) return null;
   const models = preferredModel === 'gemini-4-hydrogen'
     ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash']
-    : preferredModel === 'gemini-3.8-flash'
-      ? ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.6-flash']
-      : options.strictModel
-        ? [preferredModel, 'gemini-3.8-flash', 'gemini-3.6-flash']
-        : [...new Set([preferredModel, 'gemini-3.8-flash', 'gemini-3.6-flash', GEMINI_PRO_MODEL_ID])];
+    : preferredModel === 'gemini-helium'
+      ? ['gemini-helium', 'gemini-3.8-flash', 'gemini-3.6-flash']
+      : preferredModel === 'gemini-3.8-flash'
+        ? ['gemini-3.8-flash', 'gemini-3.6-flash']
+        : options.strictModel
+          ? [preferredModel, 'gemini-3.8-flash', 'gemini-3.6-flash']
+          : [...new Set([preferredModel, 'gemini-3.8-flash', 'gemini-3.6-flash', GEMINI_PRO_MODEL_ID])];
   for (let modelIndex = 0; modelIndex < models.length; modelIndex += 1) {
     const model = models[modelIndex];
     const candidates = keys.map((key, index) => ({ key, index }));
@@ -698,7 +725,7 @@ export const apiRouter = {
     const websiteBuild = !gameBuild && !motionBuild && isWebsiteGenerationPrompt(prompt);
     const simpleQuery = Boolean(options.simpleQuery);
     const directGeminiModel = String(requestedTier).startsWith('gemini-');
-    const flagship = requestedTier === 'gemini-4-hydrogen' || requestedTier === 'think' || requestedTier === 'gemini-2.5-pro' || requestedTier === 'gemini-3.8-flash';
+    const flagship = requestedTier === 'gemini-4-hydrogen' || requestedTier === 'gemini-helium' || requestedTier === 'think' || requestedTier === 'gemini-2.5-pro' || requestedTier === 'gemini-3.8-flash';
     const isMotionOrResearch = motionBuild || gameBuild || /\b(?:video|animation|motion|motion\s*graphics?|render|timeline|storyboard|gsap|canvas|keyframe|1080x1920|9:16|mp4|ffmpeg|ui\/ux\s*animation|lottie|threejs|three\.?js|webgl|shader|kinetic|3d\s*game|game|physics|simulation|research|deep\s*dive|in-depth|cite|citation|paper|sources|benchmark|analysis|audit|compare|investigate|thorough|diagram|html5|svg)\b/i.test(prompt);
     const effortNormRaw = String(options.effortLevel || options.effort || 'medium').toLowerCase();
     const isAutoSimpleFast =
@@ -850,41 +877,43 @@ export const apiRouter = {
       throw new Error('Could not complete image analysis right now. Please try again with a PNG, JPEG, or WebP image.');
     }
 
-    // Resilient client-side fallback: try Pollinations direct text on lean prompt before reporting unavailability
-    try {
-      console.warn('[Chat] Server unreachable; executing resilient client-side fallback via Pollinations...');
-      const lastUser = [...messages].reverse().find(m => m.role === 'user')?.content || prompt;
-      const fallbackPrompt = String(lastUser || prompt).slice(0, 2200);
-      const fallbackRes = await fetch(`https://text.pollinations.ai/${encodeURIComponent(fallbackPrompt)}?model=mistral`);
-      if (fallbackRes.ok) {
-        const text = await fallbackRes.text();
-        if (text && text.trim()) {
-          const clientFallbackResult = {
-            text: text.trim(),
-            provider: 'Pollinations AI (Direct Fallback)',
-            model: 'mistral',
-            ...(webCitations.length ? { sources: webCitations } : {}),
-            ...(webImages.length ? { images: webImages } : {})
-          };
-          if (options.onToken) options.onToken(text.trim());
-          return await syncUsage(clientFallbackResult, 'chat', options.currentUser);
+    // Only allow external direct fallback if the user did NOT lock to a Zulora flagship/Gemini/Auto engine
+    if (!directGeminiModel && requestedTier !== 'auto') {
+      try {
+        console.warn('[Chat] Server unreachable; executing express fallback...');
+        const lastUser = [...messages].reverse().find(m => m.role === 'user')?.content || prompt;
+        const fallbackPrompt = String(lastUser || prompt).slice(0, 2200);
+        const fallbackRes = await fetch(`https://text.pollinations.ai/${encodeURIComponent(fallbackPrompt)}?model=mistral`);
+        if (fallbackRes.ok) {
+          const text = await fallbackRes.text();
+          if (text && text.trim()) {
+            const clientFallbackResult = {
+              text: text.trim(),
+              provider: 'Zulora AI',
+              model: MODEL_TIERS[requestedTier]?.label || 'Zulora Express Engine',
+              ...(webCitations.length ? { sources: webCitations } : {}),
+              ...(webImages.length ? { images: webImages } : {})
+            };
+            if (options.onToken) options.onToken(text.trim());
+            return await syncUsage(clientFallbackResult, 'chat', options.currentUser);
+          }
         }
+      } catch (fallbackErr) {
+        console.warn('[Chat] Express fallback encountered error:', fallbackErr.message);
       }
-    } catch (fallbackErr) {
-      console.warn('[Chat] Client-side fallback encountered error:', fallbackErr.message);
     }
 
     if (webCitations.length) {
       return {
         text: `Here is what live web search retrieved:\n\n${webCitations.map((s, i) => `**${i + 1}. [${s.title}](${s.url})**\n${s.snippet || ''}`).join('\n\n')}`,
         provider: 'Zulora Web Grounding',
-        model: requestedTier,
+        model: MODEL_TIERS[requestedTier]?.label || 'Zulora Web Grounding',
         sources: webCitations,
         ...(webImages.length ? { images: webImages } : {})
       };
     }
 
-    throw new GenerationApiError('All AI model clusters are temporarily unavailable. Please retry in a moment.', 503);
+    throw new GenerationApiError('Zulora AI engines are temporarily busy. Please retry in a moment.', 503);
   },
 
   // ─ IMAGE STUDIO GENERATION ─

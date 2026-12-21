@@ -1,5 +1,6 @@
 export const GEMINI_MODELS = Object.freeze([
   { id: 'gemini-4-hydrogen', label: 'Zulora 4 Hydrogen', tier: 'flagship', speed: 'deep' },
+  { id: 'gemini-helium', label: 'Zulora Helium', tier: 'flagship', speed: 'deep' },
   { id: 'gemini-3.8-flash', label: 'Zulora 3.8 Flash', tier: 'stable', speed: 'fast' },
   { id: 'gemini-3.5-flash-lite', label: 'Zulora 3.5 Flash Lite', tier: 'stable', speed: 'fast' },
   { id: 'gemini-3.6-flash', label: 'Zulora 3.6 Flash', tier: 'stable', speed: 'fast' },
@@ -7,15 +8,17 @@ export const GEMINI_MODELS = Object.freeze([
 ]);
 
 export const GEMINI_HYDROGEN_MODEL_ID = 'gemini-4-hydrogen';
+export const GEMINI_HELIUM_MODEL_ID = 'gemini-helium';
 export const GEMINI_FLASH_MODEL_ID = 'gemini-3.8-flash';
 export const GEMINI_FAST_MODEL_ID = 'gemini-3.5-flash-lite';
 export const GEMINI_BEST_MODEL_ID = 'gemini-4-hydrogen';
 export const GEMINI_PRO_MODEL_ID = 'gemini-3.8-flash';
 export const GEMINI_PRO_MODEL_FALLBACKS = Object.freeze([
   'gemini-4-hydrogen',
+  'gemini-helium',
   'gemini-3.8-flash',
-  'gemini-3.5-flash-lite',
   'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite'
 ]);
 

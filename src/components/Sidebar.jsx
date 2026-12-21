@@ -190,7 +190,7 @@ export const Sidebar = ({
     return diff >= oneDay && diff < sevenDays;
   });
   const olderSessions = sessions.filter(s => now - (s.updatedAt || 0) >= sevenDays);
-  const defaultTokenCap = tier === TIERS.ULTRA ? 8_000_000 : tier === TIERS.PRO ? 200_000 : 60_000;
+  const defaultTokenCap = tier === TIERS.ULTRA ? 8_000_000 : (tier === TIERS.PRO || isPro) ? 200_000 : 70_000;
   const tokenCap = Number(serverUsage?.tokenLimit) || defaultTokenCap;
   const tokenWindowStart = Number(safeUsage.tokenWindowStart) || clockNow;
   const tokenWindowExpired = clockNow - tokenWindowStart >= 4 * 60 * 60 * 1000 || tokenWindowStart > clockNow;
@@ -199,7 +199,7 @@ export const Sidebar = ({
   const tokenPercent = Number.isFinite(Number(serverUsage?.usedPercent))
     ? Math.max(0, Math.min(100, Number(serverUsage.usedPercent)))
     : tokenWindowExpired ? 0 : Math.max(0, Math.min(100, Math.floor(((Number(safeUsage.tokenUsed) || 0) / tokenCap) * 100)));
-  const chatLimit = Number(serverUsage?.chatLimit ?? safeLimits.chat) || 60;
+  const chatLimit = Number(serverUsage?.chatLimit ?? safeLimits.chat) || ((tier === TIERS.PRO || isPro) ? 120 : tier === TIERS.ULTRA ? 300 : 60);
   const chatCount = Number(serverUsage?.chatCount ?? safeUsage.chatCount ?? safeUsage.textUsed) || 0;
   const chatRemaining = Math.max(0, Number(serverUsage?.chatRemaining ?? chatLimit - chatCount));
 
@@ -537,7 +537,7 @@ export const Sidebar = ({
             >
               Details
             </button>
-            {tier === TIERS.FREE && !isPro ? (
+            {!isPro && tier === TIERS.FREE ? (
               <button
                 onClick={() => setIsPricingModalOpen(true)}
                 className="flex-1 py-1.5 px-2 rounded-xl text-[11px] font-bold text-white azure-gradient-btn text-center"

@@ -99,7 +99,7 @@ const DeleteConfirmModal = ({ onConfirm, onCancel, loading }) => {
 export const AccountSettings = ({ onClose }) => {
   const { currentUser, logout, tier, userProfile } = useAuth();
   const [creditStatus, setCreditStatus] = useState(null);
-  const fallbackCreditLimit = tier === 'ultra' ? 8_000_000 : tier === 'pro' ? 200_000 : 60_000;
+  const fallbackCreditLimit = tier === 'ultra' ? 8_000_000 : tier === 'pro' ? 200_000 : 70_000;
   const creditLimit = Number(creditStatus?.tokenLimit) || fallbackCreditLimit;
   const creditStart = Number(userProfile?.usage?.tokenWindowStart) || 0;
   const localCreditWindowExpired = !creditStart || Date.now() - creditStart >= 4 * 60 * 60 * 1000 || creditStart > Date.now();

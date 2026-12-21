@@ -32,10 +32,11 @@ const CHAT_ORDER = ['groq', 'gemini', 'openrouter'];
 const GEMINI_FLASH_MODEL = 'gemini-3.8-flash';
 const GEMINI_CHAT_MODEL_FALLBACKS = Object.freeze([
   'gemini-4-hydrogen',
+  'gemini-helium',
   'gemini-3.8-flash',
+  'gemini-3.6-flash',
   'gemini-3.5-flash-lite',
   GEMINI_PRO_MODEL_ID,
-  'gemini-3.6-flash',
   'gemini-3.1-flash-lite'
 ]);
 const HYDROGEN_DAILY_LIMITS = Object.freeze({ free: 5, pro: 20, ultra: 50 });
@@ -45,10 +46,40 @@ const CHAT_REQUEST_LIMIT = CHAT_REQUEST_LIMITS.free;
 const getChatRequestLimit = tier => CHAT_REQUEST_LIMITS[String(tier || 'free').toLowerCase()] || CHAT_REQUEST_LIMITS.free;
 const TOKEN_LIMITS = { free: 70_000, pro: 200_000, ultra: 8_000_000 };
 const CODE_GENERATION_MAX_TOKENS = 65_536;
+const BRANDED_MODEL_NAMES = Object.freeze({
+  'gemini-4-hydrogen': 'Zulora 4 Hydrogen',
+  'gemini-helium': 'Zulora Helium',
+  'gemini-3.8-flash': 'Zulora 3.8 Flash',
+  'gemini-3.6-flash': 'Zulora 3.6 Flash',
+  'gemini-3.5-flash-lite': 'Zulora 3.5 Flash Lite',
+  'gemini-3.1-flash-lite': 'Zulora 3.1 Flash Lite',
+  groq: 'Zulora Turbo LPU',
+  openrouter: 'Zulora Multi-Cloud'
+});
+const brandModelName = (model = '') => {
+  const key = String(model || '').trim().toLowerCase();
+  if (BRANDED_MODEL_NAMES[key]) return BRANDED_MODEL_NAMES[key];
+  if (key.includes('hydrogen')) return 'Zulora 4 Hydrogen';
+  if (key.includes('helium')) return 'Zulora Helium';
+  if (key.includes('3.8')) return 'Zulora 3.8 Flash';
+  if (key.includes('3.6')) return 'Zulora 3.6 Flash';
+  if (key.includes('3.5') && key.includes('lite')) return 'Zulora 3.5 Flash Lite';
+  if (key.includes('3.1') && key.includes('lite')) return 'Zulora 3.1 Flash Lite';
+  if (/groq|llama|qwen|gpt-oss/.test(key)) return 'Zulora Turbo LPU';
+  if (/openrouter|multi/.test(key)) return 'Zulora Multi-Cloud';
+  return key.startsWith('gemini') ? 'Zulora 3.8 Flash' : (model || 'Zulora AI');
+};
+const brandProviderLabel = (provider = '') => {
+  const p = String(provider || '').toLowerCase();
+  if (p.includes('turbo lpu') || p === 'groq') return 'Zulora Turbo LPU';
+  if (p.includes('multi-cloud') || p === 'openrouter') return 'Zulora Multi-Cloud';
+  if (p.includes('web grounding')) return 'Zulora Web Grounding';
+  return 'Zulora AI';
+};
 const maskClientChatMetadata = (output, preference) => ({
   ...output,
-  provider: output?.provider || 'Zulora AI',
-  model: output?.model || String(preference || 'Zulora AI')
+  provider: brandProviderLabel(output?.provider),
+  model: brandModelName(output?.model || preference || 'Zulora AI')
 });
 const TOKEN_WINDOW_MS = 4 * 60 * 60 * 1000;
 let cachedFirestoreToken = null;
@@ -892,11 +923,11 @@ async function tryGemini(messages, options = {}) {
     allowMultiAccountFailover: Boolean(options.allowMultiAccountFailover)
   }).slice(0, options.strictAccount && !options.allowMultiAccountFailover ? 7 : 12);
   const model = options.model || GEMINI_FLASH_MODEL_ID;
-  const isHeavy = parts.length > 0 || options.coding || options.flagship || model === 'gemini-4-hydrogen' || model === 'gemini-3.8-flash' || (Number(options.maxTokens) || 0) >= 20_000;
-  const firstTokenTimeoutMs = options.timeoutMs || (model === 'gemini-4-hydrogen' ? 42_000 : isHeavy ? 32_000 : 8_000);
+  const isHeavy = parts.length > 0 || options.coding || options.flagship || model === 'gemini-4-hydrogen' || model === 'gemini-helium' || model === 'gemini-3.8-flash' || (Number(options.maxTokens) || 0) >= 20_000;
+  const firstTokenTimeoutMs = options.timeoutMs || ((model === 'gemini-4-hydrogen' || model === 'gemini-helium') ? 55_000 : isHeavy ? 36_000 : 10_000);
   const maxOutputTokens = options.maxTokens || (isHeavy ? CODE_GENERATION_MAX_TOKENS : 16_384);
 
-  const streamTimeoutMs = isHeavy ? 45_000 : 28_000;
+  const streamTimeoutMs = isHeavy ? 48_000 : 30_000;
   let sawModelNotFound = false;
   let partialTextCarried = '';
   let carriedUsage = null;
@@ -918,15 +949,33 @@ async function tryGemini(messages, options = {}) {
       const endpoint = options.stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
       const invokeGeminiTurn = async (turnContents, isContinuation = false) => {
         const localStreamState = { sent: false };
-        const response = await fetchProviderWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${model}:${endpoint}`, {
+        const useSearchTool = Boolean(options.enableWebSearch && !parts.length && !isContinuation);
+        const buildPayload = (includeSearch, includeTemp) => ({
+          contents: turnContents,
+          ...(systemPrompt ? { system_instruction: { parts: [{ text: systemPrompt }] } } : {}),
+          ...(includeSearch ? { tools: [{ google_search: {} }] } : {}),
+          generationConfig: {
+            ...(includeTemp ? { temperature: 0.7 } : {}),
+            maxOutputTokens
+          }
+        });
+        let response = await fetchProviderWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${model}:${endpoint}`, {
           method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, signal: options.signal,
-          body: JSON.stringify({
-            contents: turnContents,
-            ...(systemPrompt ? { system_instruction: { parts: [{ text: systemPrompt }] } } : {}),
-            ...(options.enableWebSearch && !parts.length && !isContinuation ? { tools: [{ google_search: {} }] } : {}),
-            generationConfig: { temperature: 0.7, maxOutputTokens }
-          })
-        }, options.stream ? firstTokenTimeoutMs : 38_000, 1);
+          body: JSON.stringify(buildPayload(useSearchTool, true))
+        }, options.stream ? firstTokenTimeoutMs : 42_000, 1);
+        // Retry same key & model cleanly on 400 (unsupported optional field/tool) or transient 503
+        if (response.status === 400) {
+          response = await fetchProviderWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${model}:${endpoint}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, signal: options.signal,
+            body: JSON.stringify(buildPayload(false, false))
+          }, options.stream ? firstTokenTimeoutMs : 42_000, 1);
+        } else if (response.status === 503 && !options.signal?.aborted) {
+          await new Promise(resolve => setTimeout(resolve, 550));
+          response = await fetchProviderWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${model}:${endpoint}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, signal: options.signal,
+            body: JSON.stringify(buildPayload(useSearchTool, true))
+          }, options.stream ? firstTokenTimeoutMs : 42_000, 1);
+        }
         return { response, localStreamState };
       };
 
@@ -940,7 +989,7 @@ async function tryGemini(messages, options = {}) {
 
       const { response } = await invokeGeminiTurn(initialContents, isKeyResume);
       if (response.ok) {
-        options.onProvider?.('Zulora AI', model);
+        options.onProvider?.('Zulora AI', brandModelName(model));
         let data;
         let text = '';
         let finishReason = '';
@@ -1150,15 +1199,15 @@ async function tryGeminiWithModelFallback(messages, options = {}) {
   const preferredModel = options.model || GEMINI_FLASH_MODEL;
   const fallbackList = preferredModel === 'gemini-4-hydrogen'
     ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash']
-    : preferredModel === 'gemini-3.8-flash'
-      ? ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.6-flash']
-      : preferredModel === 'gemini-3.6-flash'
-        ? ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
-        : options.strictModel
-          ? [preferredModel, 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']
+    : preferredModel === 'gemini-helium'
+      ? ['gemini-helium', 'gemini-3.8-flash', 'gemini-3.6-flash']
+      : preferredModel === 'gemini-3.8-flash'
+        ? ['gemini-3.8-flash', 'gemini-3.6-flash']
+        : preferredModel === 'gemini-3.6-flash'
+          ? ['gemini-3.6-flash', 'gemini-3.5-flash-lite']
           : [...new Set([preferredModel, 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'])];
 
-  // Pass 1: Rotate across all healthy & cooling keys (7+ keys) on the exact selected model
+  // Pass 1: Rotate silently across all 7+ Gemini keys on the exact selected model
   const primaryResult = await tryGemini(messages, {
     ...options,
     model: preferredModel,
@@ -1171,21 +1220,21 @@ async function tryGeminiWithModelFallback(messages, options = {}) {
     return null;
   }
 
-  // Pass 2: Silent pre-token failover strictly down the Hydrogen -> 3.8 Flash -> 3.6 Flash chain (no Groq dump)
+  // Pass 2: Strict same-family Gemini failover (Hydrogen/Helium -> 3.8 Flash -> 3.6 Flash, NO Groq dump)
   for (const model of fallbackList.filter(m => m !== preferredModel)) {
     if (options.stream && options.streamState?.sent) break;
     const result = await tryGemini(messages, {
       ...options,
       model,
       maxTokens: Math.max(Number(options.maxTokens) || 0, CODE_GENERATION_MAX_TOKENS),
-      timeoutMs: model === 'gemini-4-hydrogen' ? 50_000 : 38_000,
+      timeoutMs: (model === 'gemini-4-hydrogen' || model === 'gemini-helium') ? 55_000 : 38_000,
       includeCoolingKeys: true
     });
     if (result) {
       return {
         ...result,
-        provider: result.provider || 'Zulora AI',
-        model
+        provider: 'Zulora AI',
+        model: brandModelName(model)
       };
     }
   }
@@ -1254,6 +1303,7 @@ function normalizeModelPreference(value) {
   if (geminiModel) return geminiModel;
   const selected = raw.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
   if (selected.includes('hydrogen') || selected === '4 hydrogen') return 'gemini-4-hydrogen';
+  if (selected.includes('helium')) return 'gemini-helium';
   if (selected === 'think' || selected.includes('thinking') || selected.includes('3.5 pro ultra') || selected.includes('pro ultra') || /zulora 3\.1 pro(?: ultra)?/.test(selected)) return 'gemini-3.8-flash';
   if (selected === 'zulora 3.8 flash' || selected === 'zulora 3.8' || selected === 'gemini 3.8' || selected === 'gemini 3.8 flash') return 'gemini-3.8-flash';
   if (selected === 'zulora 3.6 flash' || selected === 'zulora 3.6' || selected === 'gemini 3.6' || selected === 'gemini 3.6 flash') return 'gemini-3.6-flash';
@@ -1317,7 +1367,7 @@ async function generateChat(body, streamOptions = {}) {
 
   const simpleQuery = body.simpleQuery === true || isSimpleAutoPrompt;
   const effortLevel = isSimpleAutoPrompt ? 'low' : rawEffortLevel;
-  const flagship = requestedPreference === 'gemini-4-hydrogen' || requestedPreference === 'gemini-3.8-flash' || requestedPreference === 'think';
+  const flagship = requestedPreference === 'gemini-4-hydrogen' || requestedPreference === 'gemini-helium' || requestedPreference === 'gemini-3.8-flash' || requestedPreference === 'think';
   const effortTokenBudget = resolveEffortTokenBudget(effortLevel, coding || websiteBuild, researchMode);
 
   if (requestedPreference === 'auto' && !vision && !wantsWebSearch) {
@@ -1404,7 +1454,7 @@ async function generateChat(body, streamOptions = {}) {
     researchContext = `WEB GROUNDING INSTRUCTIONS: Use the retrieved live web evidence below to provide a detailed, accurate, structured answer. Cite claims inline ([1], [2]) and include clickable source links at the end.${searchImages.length ? ' Real web photographs are also displayed alongside your answer with domain attribution—reference them helpfully instead of saying you cannot show web photos.' : ''}\n\n${researchContext}`;
   }
 
-  const complex = ['pro', 'think', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'high_reason', 'pro_314', 'pro_ultra'].includes(requestedPreference) ||
+  const complex = ['pro', 'think', 'gemini-4-hydrogen', 'gemini-helium', 'gemini-3.8-flash', 'high_reason', 'pro_314', 'pro_ultra'].includes(requestedPreference) ||
     ['high', 'extra', 'max'].includes(effortLevel) ||
     wantsWebSearch ||
     /\b(?:complex|think deeply|reason(?:ing)?|analy[sz]e|analysis|architecture|derive|evaluate|proof|step by step|high reason|diagram|portfolio|3d|three\.?js|webgl|game|animation)\b/i.test(latestUserPrompt);
@@ -1441,23 +1491,22 @@ async function generateChat(body, streamOptions = {}) {
       : 'gemini-3.8-flash';
   const groqModel = 'llama-3.3-70b-versatile';
 
-  // Explicit Gemini selection (Hydrogen / 3.8 Flash / 3.6 Flash / 3.5 Lite) stays strictly within
-  // the Gemini key & model chain (4-Hydrogen -> 3.8-Flash -> 3.6-Flash) and never dumps into Groq LPU.
-  const order = (vision || isDirectGemini || requestedPreference === 'gemini')
+  // Strictly keep Gemini flagship, Gemini manual selections, and Auto mode inside the Gemini
+  // family (4-Hydrogen / Helium -> 3.8-Flash -> 3.6-Flash -> 3.5-Flash-Lite). Never dump into
+  // Groq / Turbo LPU unless the user explicitly selected Turbo LPU mode.
+  const order = (vision || isDirectGemini || requestedPreference === 'gemini' || requestedPreference === 'auto')
     ? ['gemini']
-    : requestedPreference === 'auto'
-      ? (isHeavyTask || wantsWebSearch ? ['gemini', 'openrouter', 'groq'] : ['gemini', 'groq', 'openrouter'])
-      : chooseChatOrder(preference);
+    : chooseChatOrder(preference);
 
-  const geminiTimeoutMs = geminiModel === 'gemini-4-hydrogen'
-    ? 50_000
+  const geminiTimeoutMs = (geminiModel === 'gemini-4-hydrogen' || geminiModel === 'gemini-helium')
+    ? 55_000
     : (isHeavyTask || geminiModel === 'gemini-3.8-flash' || geminiModel === 'gemini-3.6-flash')
       ? 38_000
       : 12_000;
 
   const resolvedMaxTokens = body.guestDemo && !coding && !websiteBuild
     ? 8_192
-    : Math.max(effortTokenBudget, (isHeavyTask || geminiModel === 'gemini-4-hydrogen' || geminiModel === 'gemini-3.8-flash' || geminiModel === 'gemini-3.6-flash') ? CODE_GENERATION_MAX_TOKENS : 32_768);
+    : Math.max(effortTokenBudget, (isHeavyTask || geminiModel === 'gemini-4-hydrogen' || geminiModel === 'gemini-helium' || geminiModel === 'gemini-3.8-flash' || geminiModel === 'gemini-3.6-flash') ? CODE_GENERATION_MAX_TOKENS : 32_768);
 
   const mergeSources = (baseSources = [], groundingSources = []) => {
     const merged = [...baseSources];
@@ -1521,22 +1570,26 @@ async function generateChat(body, streamOptions = {}) {
 
   // Never send image uploads to a blind text-only fallback that hallucinates unseen image content
   if (vision) {
-    throw new Error('Image analysis providers are temporarily busy. Please try again in a moment.');
+    throw new Error('Image analysis is temporarily busy. Please try again in a moment.');
   }
 
-  // Safety net: Pollinations free text generator fallback
-  try {
-    const pollinationsResult = await tryPollinationsText(messages, streamOptions);
-    if (pollinationsResult) {
-      return {
-        ...pollinationsResult,
-        ...(wantsWebSearch || searchResults.length ? { sources: searchResults } : {}),
-        ...(searchImages.length ? { images: searchImages } : {})
-      };
+  // Only allow external text fallback when the user did NOT lock to a Gemini flagship/model
+  if (!isDirectGemini && requestedPreference !== 'gemini' && requestedPreference !== 'auto') {
+    try {
+      const pollinationsResult = await tryPollinationsText(messages, streamOptions);
+      if (pollinationsResult) {
+        return {
+          ...pollinationsResult,
+          provider: 'Zulora AI',
+          model: brandModelName(requestedPreference),
+          ...(wantsWebSearch || searchResults.length ? { sources: searchResults } : {}),
+          ...(searchImages.length ? { images: searchImages } : {})
+        };
+      }
+    } catch (error) {
+      if (streamOptions.signal?.aborted) throw error;
+      console.warn('[Express safety net fallback failed]:', error?.message);
     }
-  } catch (error) {
-    if (streamOptions.signal?.aborted) throw error;
-    console.warn('[Pollinations safety net fallback failed]:', error?.message);
   }
 
   if (searchResults.length) {
@@ -1553,7 +1606,7 @@ async function generateChat(body, streamOptions = {}) {
       ...(searchImages.length ? { images: searchImages } : {})
     };
   }
-  throw Object.assign(new Error('All AI model clusters are temporarily unavailable. Please retry in a moment.'), { status: 503 });
+  throw Object.assign(new Error('Zulora AI engines are temporarily busy. Please retry in a moment.'), { status: 503 });
 }
 
 function parseDataImage(dataUrl) {
@@ -2206,7 +2259,7 @@ export default async function handler(req, res) {
     if (!uid) return rejectRequest(401, 'Your sign-in session has expired. Sign in again.');
   }
   const preference = normalizeModelPreference(body.modelId || body.modelPreference || body.model);
-  const highTierRequest = preference === 'gemini-4-hydrogen' || preference === 'think' || preference === 'pro' || preference === 'gemini-3.1-pro-preview' || preference === 'gemini-3.8-flash';
+  const highTierRequest = preference === 'gemini-4-hydrogen' || preference === 'gemini-helium' || preference === 'think' || preference === 'pro' || preference === 'gemini-3.1-pro-preview' || preference === 'gemini-3.8-flash';
   const flagshipRequest = type === 'chat' && highTierRequest && isCodeGenerationRequest(body);
 
   try {
@@ -2310,8 +2363,8 @@ export default async function handler(req, res) {
           signal: requestController.signal,
           streamState,
           onProvider: (provider, model) => {
-            activeProvider.provider = provider || 'Zulora AI';
-            activeProvider.model = model || preference;
+            activeProvider.provider = brandProviderLabel(provider);
+            activeProvider.model = brandModelName(model || preference);
             const providerKey = `${activeProvider.provider}:${activeProvider.model}`;
             if (providerKey !== announcedProvider) {
               announcedProvider = providerKey;

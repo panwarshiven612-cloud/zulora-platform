@@ -551,7 +551,7 @@ const TypingIndicator = () => (
 /* ============================================================
    MESSAGE BUBBLE
    ============================================================ */
-const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onOpenSwarmSandbox, onOpenContactGrid, onReconnect, onSwitchModel, onOpenPricing, onSendOptionAnswer, onResumeChatCheckpoint, onExportPdf }) => {
+const MessageBubble = memo(({ message, index, promptContext = '', isPro = false, onCopy, onSpeak, onEdit, isSpeaking, copiedIndex, attachmentPreviews = [], exportArtifacts = [], onOpenBuilder, onOpenSwarmSandbox, onOpenContactGrid, onReconnect, onSwitchModel, onOpenPricing, onSendOptionAnswer, onResumeChatCheckpoint, onExportPdf }) => {
   const isUser = message.role === 'user';
   const timestamp = message.timestamp
     ? new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -867,13 +867,15 @@ const MessageBubble = memo(({ message, index, promptContext = '', onCopy, onSpea
                   >
                     Switch to Zulora 3.5 Flash Lite
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenPricing?.()}
-                    className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 text-white text-xs font-semibold shadow-xs hover:opacity-95 transition"
-                  >
-                    Upgrade to Pro (20/day)
-                  </button>
+                  {!isPro && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenPricing?.()}
+                      className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 text-white text-xs font-semibold shadow-xs hover:opacity-95 transition"
+                    >
+                      Upgrade to Pro (20/day)
+                    </button>
+                  )}
                 </div>
               )}
             </>
@@ -3020,6 +3022,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
                     <MessageBubble
                       message={msg}
                       index={i}
+                      isPro={Boolean(isPro)}
                       promptContext={messages.slice(0, i).reverse().find(m => m.role === 'user')?.displayContent || messages.slice(0, i).reverse().find(m => m.role === 'user')?.content || ''}
                       onCopy={handleCopy}
                       onSpeak={handleSpeak}

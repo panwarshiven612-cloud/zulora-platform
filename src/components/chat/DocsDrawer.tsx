@@ -178,7 +178,7 @@ export default function DocsDrawer({
       <aside
         role="dialog"
         aria-modal="true"
-        aria-label="Zulora Docs Reader"
+        aria-label="Zulora Document Reader"
         className={`flex h-full w-full flex-col overflow-hidden border-l border-white/60 bg-gradient-to-br from-[#fafdff] via-white to-[#f0f7ff] shadow-2xl transition-all dark:border-slate-800 dark:from-[#070d18] dark:via-[#0b1220] dark:to-[#0e172a] ${
           expanded ? 'max-w-6xl' : 'max-w-3xl'
         }`}
@@ -188,7 +188,7 @@ export default function DocsDrawer({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-sky-700 dark:bg-sky-950/70 dark:text-sky-300">
-                <BookOpen className="h-3 w-3" /> Docs View
+                <BookOpen className="h-3 w-3" /> Document Reader
               </span>
               <span className="text-[11px] text-slate-400">
                 {stats.words.toLocaleString()} words · {stats.minutes} min read · {stats.sections} sections

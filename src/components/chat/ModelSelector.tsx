@@ -41,6 +41,15 @@ export const MANUAL_OPTIONS: ModelOption[] = [
     badge: '5/day · 20 Pro'
   },
   {
+    id: 'gemini-helium',
+    label: 'Zulora Helium',
+    shortLabel: 'Helium',
+    description: 'Flagship deep-reasoning & 3D architecture engine (65k tokens)',
+    icon: Sparkles,
+    color: 'text-sky-500',
+    badge: 'Flagship 65k'
+  },
+  {
     id: 'gemini-3.8-flash',
     label: 'Zulora 3.8 Flash',
     shortLabel: 'Zulora 3.8',
@@ -131,6 +140,7 @@ export default function ModelSelector({
     const cur = raw.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
     if (cur === 'auto' || cur === 'zulora auto') return 'auto';
     if (cur.includes('hydrogen') || cur === 'gemini 4 hydrogen' || cur === 'zulora 4 hydrogen' || cur === '4 hydrogen') return 'gemini-4-hydrogen';
+    if (cur.includes('helium') || cur === 'gemini helium' || cur === 'zulora helium') return 'gemini-helium';
     if (cur === 'gemini 3.8 flash' || cur === 'zulora 3.8 flash' || cur === 'zulora 3.8' || cur === 'gemini 3.8' || cur === 'gemini' || cur === 'gemini-3.8-flash' || cur === 'think' || cur === 'pro' || cur === 'deep research') return 'gemini-3.8-flash';
     if (cur === 'gemini 3.6 flash' || cur === 'zulora 3.6 flash' || cur === 'zulora 3.6' || cur === 'gemini 3.6' || cur === 'gemini-3.6-flash') return 'gemini-3.6-flash';
     if (cur === 'gemini 3.5 flash lite' || cur === 'zulora 3.5 flash lite' || cur === 'gemini 3.5 flash' || cur === 'gemini 3.5' || cur === 'flash lite' || cur === 'zulora lite' || cur === 'gemini lite' || cur === 'gemini-3.5-flash-lite' || cur === 'lite') return 'gemini-3.5-flash-lite';

@@ -63,6 +63,17 @@ export const API_MODELS = Object.freeze({
     dailySearchesPro: 50,
     maxOutputTokens: 65_536
   },
+  'zulora-helium': {
+    id: 'zulora-helium',
+    backendModels: ['gemini-helium', 'gemini-3.8-flash', 'gemini-3.6-flash'],
+    proOnly: true,
+    rpmFree: 0,
+    rpmPro: 60,
+    dailyRequestsFree: 0,
+    dailyTokensFree: 0,
+    dailySearchesPro: 50,
+    maxOutputTokens: 65_536
+  },
   'zulora-turbo-lpu': {
     id: 'zulora-turbo-lpu',
     backendProvider: 'groq',
@@ -826,7 +837,7 @@ export async function runBackendModelForGateway(ctx, onChunk) {
         : ctx.contents;
       let outputText = '';
       try {
-        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${backendModel}:${endpoint}`, {
+        let response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${backendModel}:${endpoint}`, {
           method: 'POST',
           signal: AbortSignal.timeout(attemptTimeoutMs),
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
@@ -836,6 +847,30 @@ export async function runBackendModelForGateway(ctx, onChunk) {
             generationConfig: { temperature: ctx.temperature, maxOutputTokens: ctx.maxOutputTokens }
           })
         });
+        if (response.status === 400) {
+          response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${backendModel}:${endpoint}`, {
+            method: 'POST',
+            signal: AbortSignal.timeout(attemptTimeoutMs),
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+            body: JSON.stringify({
+              contents: turnContents,
+              ...(ctx.sysMsg ? { system_instruction: { parts: [{ text: ctx.sysMsg }] } } : {}),
+              generationConfig: { maxOutputTokens: ctx.maxOutputTokens }
+            })
+          });
+        } else if (response.status === 503) {
+          await new Promise(r => setTimeout(r, 500));
+          response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${backendModel}:${endpoint}`, {
+            method: 'POST',
+            signal: AbortSignal.timeout(attemptTimeoutMs),
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+            body: JSON.stringify({
+              contents: turnContents,
+              ...(ctx.sysMsg ? { system_instruction: { parts: [{ text: ctx.sysMsg }] } } : {}),
+              generationConfig: { temperature: ctx.temperature, maxOutputTokens: ctx.maxOutputTokens }
+            })
+          });
+        }
 
         if (response.status === 404) {
           apiKeyPool.advance('gemini', index);
