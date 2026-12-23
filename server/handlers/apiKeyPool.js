@@ -140,6 +140,7 @@ const providerEntriesFor = provider => provider === 'gemini'
 const providers = Object.fromEntries(Object.keys(providerKeyNames).map(provider => [provider, providerKeysFor(provider)]));
 
 const cursors = Object.fromEntries(Object.keys(providers).map(name => [name, 0]));
+const taskCursors = Object.fromEntries(Object.keys(providers).map(name => [name, 0]));
 const failures = Object.fromEntries(Object.keys(providers).map(name => [name, new Map()]));
 const performance = Object.fromEntries(Object.keys(providers).map(name => [name, new Map()]));
 
@@ -167,9 +168,35 @@ export const apiKeyPool = {
    *   strictly isolates candidates to ONLY that selected key/account.
    * - Otherwise rotates within each account cleanly first (account1 -> account2 -> account3).
    */
+  /**
+   * Task-level round-robin key allocator.
+   * Assigns Task 1 -> Key #1, Task 2 -> Key #2, ... cycling cleanly across all
+   * configured keys (e.g. all 7 Gemini keys) while skipping cooling keys when possible.
+   */
+  allocateTaskSlot(provider, { includeCooling = true } = {}) {
+    const entries = providerEntriesFor(provider);
+    if (!entries.length) return -1;
+    const now = Date.now();
+    const total = entries.length;
+    const start = (taskCursors[provider] || 0) % total;
+    let chosen = entries[start]?.index ?? start;
+    for (let offset = 0; offset < total; offset += 1) {
+      const idx = (start + offset) % total;
+      const entry = entries[idx];
+      if (!entry?.key) continue;
+      if ((failures[provider].get(entry.index)?.until || 0) <= now) {
+        chosen = entry.index;
+        taskCursors[provider] = (idx + 1) % total;
+        return chosen;
+      }
+    }
+    taskCursors[provider] = (start + 1) % total;
+    return includeCooling ? chosen : -1;
+  },
   candidates(provider, {
     preferBest = false,
     includeCooling = false,
+    preferredStartIndex = undefined,
     pinnedAccount = undefined,
     pinnedKeyIndex = undefined,
     strictAccount = false,
@@ -200,7 +227,8 @@ export const apiKeyPool = {
     }
 
     const now = Date.now();
-    const start = cursors[provider] || 0;
+    const hasPreferredStart = Number.isInteger(Number(preferredStartIndex)) && Number(preferredStartIndex) >= 0;
+    const start = hasPreferredStart ? Number(preferredStartIndex) : (cursors[provider] || 0);
     const totalLen = entries.length || 1;
     const filtered = scoped.filter(({ key, index }) =>
       Boolean(key) && (includeCooling || (failures[provider].get(index)?.until || 0) <= now)
@@ -212,6 +240,11 @@ export const apiKeyPool = {
       // Healthy keys always take priority over cooling keys
       const coolDelta = Number(isCooling(a.index)) - Number(isCooling(b.index));
       if (coolDelta !== 0) return coolDelta;
+
+      // Explicit task-level round-robin affinity takes priority across all 7 keys
+      if (hasPreferredStart) {
+        return ((a.index - start + totalLen) % totalLen) - ((b.index - start + totalLen) % totalLen);
+      }
 
       // Multi-account failover order: account1 keys first, then account2, etc.
       if (a.accountOrder !== b.accountOrder) return a.accountOrder - b.accountOrder;

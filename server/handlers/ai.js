@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, createSign, verify as verifySignature } from 'node:crypto';
 import { apiKeyPool, availableProviders, providerKeys } from './apiKeyPool.js';
+import { getAdminFirestoreSafe } from './firebaseAdmin.js';
 import { ZULORA_GATEWAY_IDENTITY_PROMPT, sanitizeZuloraIdentityText } from './identity.js';
 import { buildSystemPrompt, FLAGSHIP_SYSTEM_PROMPT } from '../../src/services/systemPrompt.js';
 import { AI_STUDIO_SYSTEM_PROMPT } from '../../src/services/aiStudioPrompt.js';
@@ -612,40 +613,119 @@ async function registerPromptAttempt(uid, estimatedTokens = 9_000, allowOverage 
 export async function verifyRequestUser(req) { return verifyUser(req); }
 
 export async function recordUtrAndActivate(uid, utr, meta = {}) {
-  const adminToken = await firestoreAccessToken();
-  const now = Date.now();
-  const { profile, error } = await readUsageProfile(uid, adminToken);
-  if (error) throw new Error(error);
-  const existingTier = [profile.planTier, profile.tier].map(value => String(value || '').toLowerCase().replace(/[ _-]/g, ''));
-  if (existingTier.some(value => value.includes('ultra'))) {
-    const activePlan = new Error('Your Ultra plan is already active.');
-    activePlan.status = 409;
-    throw activePlan;
+  const cleanUid = String(uid || '').trim();
+  const cleanUtr = String(utr || '').trim();
+  if (!cleanUid) {
+    const err = new Error('Sign in before submitting your payment UTR.');
+    err.status = 401;
+    throw err;
   }
+  if (!/^\d{12}$/.test(cleanUtr)) {
+    const err = new Error('Enter a valid 12-digit UTR / transaction ID.');
+    err.status = 400;
+    throw err;
+  }
+  const now = Date.now();
   const requestedPlan = String(meta?.plan || 'pro').toLowerCase().includes('ultra') ? 'ultra' : 'pro';
+  const planLabel = requestedPlan === 'ultra' ? 'Ultra Pro Max' : 'Pro';
   const amount = Number(meta?.amount) || (requestedPlan === 'ultra' ? 599 : 299);
-  const email = String(meta?.email || profile?.email || '');
-  const mobileNumber = String(meta?.mobileNumber || '');
+  const mobileNumber = String(meta?.mobileNumber || '').trim();
+  let email = String(meta?.email || '').trim();
 
-  const paymentDoc = `${firestoreRoot()}/payments/utr_logs/entries/${encodeURIComponent(utr)}`;
+  // Path 1: Use Admin SDK directly when available (most reliable, writes both collections)
+  const adminDb = getAdminFirestoreSafe();
+  if (adminDb) {
+    const userSnap = await adminDb.collection('users').doc(cleanUid).get().catch(() => null);
+    if (userSnap?.exists) {
+      const profile = userSnap.data() || {};
+      if (!email && profile.email) email = String(profile.email);
+      const existingTier = [profile.planTier, profile.tier].map(value => String(value || '').toLowerCase().replace(/[ _-]/g, ''));
+      if (existingTier.some(value => value.includes('ultra'))) {
+        const activePlan = new Error('Your Ultra Pro Max plan is already active.');
+        activePlan.status = 409;
+        throw activePlan;
+      }
+    }
+    const existingLog = await adminDb.collection('payments').doc('utr_logs').collection('entries').doc(cleanUtr).get().catch(() => null);
+    const existingReq = await adminDb.collection('utr_requests').doc(cleanUtr).get().catch(() => null);
+    if (existingLog?.exists || existingReq?.exists) {
+      const duplicate = new Error('This 12-digit UTR has already been submitted.');
+      duplicate.status = 409;
+      throw duplicate;
+    }
+    const record = {
+      uid: cleanUid,
+      userId: cleanUid,
+      utr: cleanUtr,
+      plan: planLabel,
+      planTier: requestedPlan,
+      amount,
+      email,
+      mobileNumber,
+      status: 'pending',
+      createdAt: now,
+      submittedAt: now,
+      verificationMethod: 'upi-utr-submission'
+    };
+    const batch = adminDb.batch();
+    batch.set(adminDb.collection('payments').doc('utr_logs'), { collection: 'utr_logs', updatedAt: now }, { merge: true });
+    batch.set(adminDb.collection('payments').doc('utr_logs').collection('entries').doc(cleanUtr), record);
+    batch.set(adminDb.collection('utr_requests').doc(cleanUtr), record);
+    await batch.commit();
+    return { activated: false, pending: true, plan: planLabel, planTier: requestedPlan, utr: cleanUtr, submittedAt: now };
+  }
+
+  // Path 2: Firestore REST API with explicit diagnostics
+  let adminToken;
+  try {
+    adminToken = await firestoreAccessToken();
+  } catch (authErr) {
+    const cfgErr = new Error('Payment verification server is missing database credentials. Please contact support with your 12-digit UTR on WhatsApp (+91 6395211325).');
+    cfgErr.status = 503;
+    cfgErr.cause = authErr;
+    throw cfgErr;
+  }
+
+  const profileRes = await readUsageProfile(cleanUid, adminToken).catch(() => ({ profile: null, error: null }));
+  const profile = profileRes?.profile;
+  if (profile) {
+    if (!email && profile.email) email = String(profile.email);
+    const existingTier = [profile.planTier, profile.tier].map(value => String(value || '').toLowerCase().replace(/[ _-]/g, ''));
+    if (existingTier.some(value => value.includes('ultra'))) {
+      const activePlan = new Error('Your Ultra Pro Max plan is already active.');
+      activePlan.status = 409;
+      throw activePlan;
+    }
+  }
+
+  const paymentDoc = `${firestoreRoot()}/payments/utr_logs/entries/${encodeURIComponent(cleanUtr)}`;
+  const utrRequestDoc = `${firestoreRoot()}/utr_requests/${encodeURIComponent(cleanUtr)}`;
   const paymentParent = `${firestoreRoot()}/payments/utr_logs`;
+  const docFields = {
+    uid: { stringValue: cleanUid },
+    userId: { stringValue: cleanUid },
+    utr: { stringValue: cleanUtr },
+    plan: { stringValue: planLabel },
+    planTier: { stringValue: requestedPlan },
+    amount: { integerValue: String(amount) },
+    email: { stringValue: email },
+    mobileNumber: { stringValue: mobileNumber },
+    status: { stringValue: 'pending' },
+    createdAt: { integerValue: String(now) },
+    submittedAt: { integerValue: String(now) },
+    verificationMethod: { stringValue: 'upi-utr-submission' }
+  };
   const writes = [
     {
       update: { name: paymentParent, fields: { collection: { stringValue: 'utr_logs' }, updatedAt: { integerValue: String(now) } } },
       updateMask: { fieldPaths: ['collection', 'updatedAt'] }
     },
     {
-      update: { name: paymentDoc, fields: {
-        uid: { stringValue: uid },
-        utr: { stringValue: utr },
-        planTier: { stringValue: requestedPlan },
-        amount: { integerValue: String(amount) },
-        email: { stringValue: email },
-        mobileNumber: { stringValue: mobileNumber },
-        status: { stringValue: 'pending' },
-        submittedAt: { integerValue: String(now) },
-        verificationMethod: { stringValue: 'upi-utr-submission' }
-      } },
+      update: { name: paymentDoc, fields: docFields },
+      currentDocument: { exists: false }
+    },
+    {
+      update: { name: utrRequestDoc, fields: docFields },
       currentDocument: { exists: false }
     }
   ];
@@ -653,15 +733,17 @@ export async function recordUtrAndActivate(uid, utr, meta = {}) {
     method: 'POST', headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ writes })
   }, 12_000);
   if (!commit.ok) {
-    const details = await commit.text();
+    const details = await commit.text().catch(() => '');
     if (commit.status === 409 || details.includes('ALREADY_EXISTS') || details.includes('FAILED_PRECONDITION')) {
       const duplicate = new Error('This 12-digit UTR has already been submitted.');
       duplicate.status = 409;
       throw duplicate;
     }
-    throw new Error('Could not record the Pro upgrade request.');
+    const dbErr = new Error(`Could not save UTR request (HTTP ${commit.status}). Please retry or send your UTR on WhatsApp (+91 6395211325).`);
+    dbErr.status = commit.status >= 400 && commit.status < 600 ? commit.status : 503;
+    throw dbErr;
   }
-  return { activated: false, pending: true, planTier: requestedPlan, submittedAt: now };
+  return { activated: false, pending: true, plan: planLabel, planTier: requestedPlan, utr: cleanUtr, submittedAt: now };
 }
 
 export async function getTokenUsageStatus(uid) {
@@ -914,9 +996,13 @@ async function tryGemini(messages, options = {}) {
     ]
   }));
   if (!baseContents.length) baseContents.push({ role: 'user', parts: [{ text: 'Hello' }] });
+  const taskAffinityIndex = options.preferredStartIndex !== undefined
+    ? options.preferredStartIndex
+    : apiKeyPool.allocateTaskSlot('gemini', { includeCooling: Boolean(options.includeCoolingKeys) });
   const keys = apiKeyPool.candidates('gemini', {
     preferBest: Boolean(options.preferBestKey),
     includeCooling: Boolean(options.includeCoolingKeys),
+    preferredStartIndex: taskAffinityIndex >= 0 ? taskAffinityIndex : undefined,
     pinnedAccount: options.pinnedAccount,
     pinnedKeyIndex: options.pinnedKeyIndex,
     strictAccount: Boolean(options.strictAccount),
@@ -1816,9 +1902,31 @@ async function replicateImage(prompt, aspectRatio) {
   return url;
 }
 
+async function resolveSourceImageDataUrl(sourceImage) {
+  const raw = String(sourceImage || '').trim();
+  if (!raw) return '';
+  if (parseDataImage(raw)) return raw;
+  if (/^https:\/\//i.test(raw)) {
+    try {
+      const url = new URL(raw);
+      const allowedHost = ['res.cloudinary.com', 'firebasestorage.googleapis.com', 'storage.googleapis.com', 'gen.pollinations.ai', 'image.pollinations.ai']
+        .some(h => url.hostname === h || url.hostname.endsWith(`.${h}`));
+      if (!allowedHost) return '';
+      const response = await fetchWithTimeout(url.href, {}, 12_000);
+      if (!response.ok) return '';
+      const bytes = Buffer.from(await response.arrayBuffer());
+      return verifiedImageDataUrl(bytes, response.headers.get('content-type') || 'image/png');
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
 async function generateImage(body) {
   const prompt = String(body.prompt || '').trim();
-  const sourceImage = String(body.sourceImage || '');
+  const rawSourceImage = String(body.sourceImage || '');
+  const sourceImage = rawSourceImage ? await resolveSourceImageDataUrl(rawSourceImage) : '';
   const imageEngine = String(body.imageEngine || 'flux-quick');
   if (!prompt) throw new Error('Write a prompt before generating an image.');
   const requestedSeed = Number(body.seed);

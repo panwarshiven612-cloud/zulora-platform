@@ -92,5 +92,22 @@ service cloud.firestore {
       allow read: if isOwner(uid) || isAdmin();
       allow create, update, delete: if isOwner(uid);
     }
+
+    match /utr_requests/{utrId} {
+      allow read: if isAdmin() || (request.auth != null && resource.data.userId == request.auth.uid);
+      allow create: if request.auth != null
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && utrId.matches('^[0-9]{12}$');
+      allow update, delete: if isAdmin();
+    }
+
+    match /transactions/{txId} {
+      allow read: if isAdmin() || (request.auth != null && resource.data.userId == request.auth.uid);
+      allow create: if request.auth != null
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'pending';
+      allow update, delete: if isAdmin();
+    }
   }
 }

@@ -792,12 +792,26 @@ function PaymentsTab() {
     let utrRows = [];
     let utrLogRows = [];
     const mergeAll = () => {
-      const combined = [...txRows, ...walletRows, ...utrRows, ...utrLogRows].sort((a, b) => {
+      const rawCombined = [...txRows, ...walletRows, ...utrRows, ...utrLogRows].sort((a, b) => {
         const ta = a.createdAt?.seconds ? a.createdAt.seconds * 1000 : Number(a.createdAt || a.submittedAt || 0);
         const tb = b.createdAt?.seconds ? b.createdAt.seconds * 1000 : Number(b.createdAt || b.submittedAt || 0);
         return tb - ta;
       });
-      setTransactions(combined);
+      // Deduplicate mirrored UTR records cleanly while preserving status priority
+      const byKey = new Map();
+      const rankStatus = s => (s === 'success' || s === 'activated' || s === 'approved') ? 3 : s === 'rejected' ? 2 : 1;
+      for (const row of rawCombined) {
+        const dedupKey = row.isWalletCredit
+          ? `wallet:${row.utr || row.id}`
+          : String(row.utr || row.transactionId || row.id).trim();
+        const prev = byKey.get(dedupKey);
+        if (!prev) {
+          byKey.set(dedupKey, row);
+        } else if (rankStatus(row.status) > rankStatus(prev.status) || (!prev.email && row.email) || (!prev.userId && row.userId)) {
+          byKey.set(dedupKey, { ...prev, ...row, _col: prev._col || row._col });
+        }
+      }
+      setTransactions(Array.from(byKey.values()));
       setLoading(false);
     };
 
@@ -908,13 +922,20 @@ function PaymentsTab() {
         await Promise.all((keysSnap.docs || []).map(k => updateDoc(k.ref, { planTier: planKey, updatedAt: now }).catch(() => {})));
       }
 
-      // 2. Mark source document as success/verified
+      // 2. Mark source document and mirrored UTR docs as success/verified
       const colName = tx._col || 'transactions';
+      const utrKey = String(tx.utr || tx.transactionId || '').trim();
+      const updates = [];
       if (colName === 'payments/utr_logs/entries') {
-        await updateDoc(doc(db, 'payments', 'utr_logs', 'entries', tx.id), { status: 'activated', verifiedAt: Date.now(), verifiedBy: 'Admin Portal' }).catch(() => {});
+        updates.push(updateDoc(doc(db, 'payments', 'utr_logs', 'entries', tx.id), { status: 'activated', verifiedAt: now, verifiedBy: 'Admin Portal' }).catch(() => {}));
       } else {
-        await updateDoc(doc(db, colName, tx.id), { status: 'success', verifiedAt: Date.now(), verifiedBy: 'Admin Portal' }).catch(() => {});
+        updates.push(updateDoc(doc(db, colName, tx.id), { status: 'success', verifiedAt: now, verifiedBy: 'Admin Portal' }).catch(() => {}));
       }
+      if (/^\d{12}$/.test(utrKey)) {
+        updates.push(updateDoc(doc(db, 'utr_requests', utrKey), { status: 'success', verifiedAt: now, verifiedBy: 'Admin Portal' }).catch(() => {}));
+        updates.push(updateDoc(doc(db, 'payments', 'utr_logs', 'entries', utrKey), { status: 'activated', verifiedAt: now, verifiedBy: 'Admin Portal' }).catch(() => {}));
+      }
+      await Promise.all(updates);
 
       // Update local state immediately
       setTransactions(prev => prev.map(t => t.id === tx.id ? { ...t, status: 'success', verifiedAt: Date.now() } : t));

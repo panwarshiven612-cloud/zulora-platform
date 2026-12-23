@@ -756,7 +756,16 @@ const MessageBubble = memo(({ message, index, promptContext = '', isPro = false,
                 </div>
               )}
               {message.generatedImageUrl && (
-                <div className="mt-3 space-y-2">
+                <div className="mt-3 rounded-2xl border border-slate-200/80 bg-white/85 p-3 shadow-sm dark:border-slate-800 dark:bg-slate-900/70 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="inline-flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-100">
+                      <Sparkles className="h-3.5 w-3.5 text-sky-500" />
+                      Deliverable Summary · Image Asset
+                    </span>
+                    <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                      Ready{message.queryTime ? ` · ${message.queryTime}s` : ''}
+                    </span>
+                  </div>
                   <div className="overflow-hidden rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-md bg-slate-100/60 dark:bg-slate-900/60">
                     <img
                       src={message.generatedImageUrl}
@@ -834,7 +843,7 @@ const MessageBubble = memo(({ message, index, promptContext = '', isPro = false,
                     className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-sky-500 to-indigo-600 px-3 py-1 text-[11px] font-bold text-white shadow-xs hover:opacity-95 transition"
                   >
                     <Play className="h-3 w-3" />
-                    Resume From Exact Point
+                    Continue
                   </button>
                 </div>
               )}
@@ -1029,6 +1038,9 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
   const [savingChatDrive, setSavingChatDrive] = useState(false);
   const lastPersistedVideoUrlRef = useRef('');
   const lastPersistedImageUrlRef = useRef('');
+  const lastPersistedImagePublicIdRef = useRef('');
+  const imageEditLockRef = useRef(new Set());
+  const lastLimitsFetchAtRef = useRef(0);
 
   useEffect(() => {
     purgeExpiredLocalGalleryMedia(currentUser?.uid || 'guest');
@@ -1377,17 +1389,20 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
     };
   }, []);
 
-      // Real-time credit & token quota refresh
+      // Real-time credit & token quota refresh (throttled to prevent /api/limits loops)
       const refreshLiveLimits = useCallback(async (event) => {
         if (!currentUser?.uid) return;
         if (event?.detail && Number.isFinite(Number(event.detail.usedTokens))) {
           setLiveLimits(prev => ({ ...(prev || {}), ...event.detail }));
         }
+        const nowMs = Date.now();
+        if (event && nowMs - lastLimitsFetchAtRef.current < 2_500) return;
+        lastLimitsFetchAtRef.current = nowMs;
         try {
           const next = await requestLimits(currentUser);
           if (next) setLiveLimits(next);
         } catch { /* fallback to context usage */ }
-      }, [currentUser]);
+      }, [currentUser?.uid]);
 
       useEffect(() => {
         refreshLiveLimits();
@@ -2197,6 +2212,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
             if (!cRes?.url) return '';
             persistedImageUrl = cRes.url;
             lastPersistedImageUrlRef.current = cRes.url;
+            if (cRes.publicId) lastPersistedImagePublicIdRef.current = cRes.publicId;
             patchUserMediaAttachment(imageAttachFile.name, 'image/', cRes.url);
             if (currentUser?.uid) {
               firestoreService.saveAsset(currentUser.uid, {
@@ -2446,9 +2462,16 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
 
       if (imageGenRequest) {
         const isEditingActualImage = Boolean((hasImageAttach && attachmentPayloads.find(item => item.mimeType?.startsWith('image/'))) || persistedImageUrl);
+        const rawRefImage = attachmentPayloads.find(item => item.mimeType?.startsWith('image/'))?.base64 || persistedImageUrl || '';
+        const editLockKey = `${sessionId}:${isEditingActualImage ? 'edit' : 'gen'}:${basePrompt.slice(0, 80)}:${String(rawRefImage).slice(-24)}`;
+        if (imageEditLockRef.current.has(editLockKey)) {
+          return;
+        }
+        imageEditLockRef.current.add(editLockKey);
         pushThinkingStep(isEditingActualImage ? 'Editing your uploaded image with AI Studio 🎨' : 'Generating image with AI 🎨', 'running');
         try {
-          const referenceImage = attachmentPayloads.find(item => item.mimeType?.startsWith('image/'))?.base64 || persistedImageUrl || null;
+          const uploadedRefUrl = imageAttachFile ? await Promise.race([imageUploadPromise, new Promise(resolve => setTimeout(() => resolve(''), 3_500))]) : '';
+          const referenceImage = attachmentPayloads.find(item => item.mimeType?.startsWith('image/'))?.base64 || uploadedRefUrl || persistedImageUrl || null;
           const imgController = new AbortController();
           const abortOnUserCancel = () => imgController.abort(generationController.signal.reason);
           if (generationController.signal.aborted) imgController.abort(generationController.signal.reason);
@@ -2481,6 +2504,9 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
             model: 'Zulora Image AI',
             provider: 'Zulora AI',
             generatedImageUrl: imgUrl,
+            cloudinaryImageUrl: uploadedRefUrl || persistedImageUrl || imgUrl,
+            cloudinaryPublicId: lastPersistedImagePublicIdRef.current || undefined,
+            chatId: sessionId,
             queryTime: elapsed,
             thinkingSteps: shouldShowThinkingBox ? [...thinkingSteps] : undefined
           };
@@ -2505,12 +2531,14 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
 
           // Persist image gallery/storage/usage/session in the background without blocking UI render
           void (async () => {
-            try {
-              const gKey = `zulora_image_gallery_${currentUser?.uid || 'guest'}`;
-              const prevG = JSON.parse(localStorage.getItem(gKey) || '[]');
-              const newItem = { id: `img_${Date.now()}`, url: imgUrl, prompt: basePrompt, style: 'Flux Studio', aspectRatio: '1:1', createdAt: Date.now() };
-              localStorage.setItem(gKey, JSON.stringify([newItem, ...(Array.isArray(prevG) ? prevG : [])].slice(0, 30)));
-            } catch { /* ignore localStorage quota overflow on large data URLs */ }
+            if (!(typeof imgUrl === 'string' && imgUrl.startsWith('data:') && imgUrl.length > 250_000)) {
+              try {
+                const gKey = `zulora_image_gallery_${currentUser?.uid || 'guest'}`;
+                const prevG = JSON.parse(localStorage.getItem(gKey) || '[]');
+                const newItem = { id: `img_${Date.now()}`, url: imgUrl, prompt: basePrompt, style: 'Flux Studio', aspectRatio: '1:1', createdAt: Date.now() };
+                localStorage.setItem(gKey, JSON.stringify([newItem, ...(Array.isArray(prevG) ? prevG : [])].slice(0, 30)));
+              } catch { /* ignore localStorage quota overflow */ }
+            }
 
             let hostedUrl = imgUrl;
             if (currentUser?.uid) {
@@ -2535,7 +2563,7 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
             if (currentUser?.uid) {
               const safeMessages = finalMessages.map(m =>
                 m.id === assistantId && typeof hostedUrl === 'string' && !(hostedUrl.startsWith('data:') && hostedUrl.length > 750_000)
-                  ? { ...m, generatedImageUrl: hostedUrl }
+                  ? { ...m, generatedImageUrl: hostedUrl, cloudinaryImageUrl: hostedUrl }
                   : m
               );
               await firestoreService.saveChatSession(currentUser.uid, sessionId, {
@@ -2548,6 +2576,8 @@ export const ChatInterface = ({ activeSession, onUpdateSession, onNewChat, onOpe
         } catch (imgErr) {
           if (generationController.signal.aborted && !imgErr?.message?.includes('aborted')) throw imgErr;
           pushThinkingStep('Image could not be generated', 'error', imgErr?.name === 'AbortError' ? 'Image provider timed out. Please retry.' : imgErr.message);
+        } finally {
+          window.setTimeout(() => imageEditLockRef.current.delete(editLockKey), 1_500);
         }
       }
 

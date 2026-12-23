@@ -75,11 +75,15 @@ export const ThoughtProcess: React.FC<ThoughtProcessProps> = ({
     return () => clearInterval(interval);
   }, [isActivelyThinking]);
 
-  // Keep open automatically while actively thinking, unless user explicitly toggles
+  // Keep open while actively thinking, then collapse cleanly into compact summary pill
+  const prevThinkingRef = useRef<boolean>(isActivelyThinking);
   useEffect(() => {
-    if (isActivelyThinking) {
+    if (isActivelyThinking && !prevThinkingRef.current) {
       setIsOpen(true);
+    } else if (!isActivelyThinking && prevThinkingRef.current) {
+      setIsOpen(false);
     }
+    prevThinkingRef.current = isActivelyThinking;
   }, [isActivelyThinking]);
 
   // Filter out invalid/empty steps
@@ -125,9 +129,13 @@ export const ThoughtProcess: React.FC<ThoughtProcessProps> = ({
 
             {/* Step Counter & Meta Tag */}
             {totalCount > 0 && (
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-normal truncate">
-                ({doneCount}/{totalCount} steps complete
-                {displayTime && isActivelyThinking ? ` • ${displayTime}` : ''})
+              <span className="rounded-md bg-violet-100/90 dark:bg-violet-900/50 px-1.5 py-0.5 text-[10px] text-violet-700 dark:text-violet-300 font-bold tabular-nums shrink-0">
+                {doneCount}/{totalCount}
+              </span>
+            )}
+            {displayTime && isActivelyThinking && (
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-normal tabular-nums shrink-0">
+                {displayTime}
               </span>
             )}
 

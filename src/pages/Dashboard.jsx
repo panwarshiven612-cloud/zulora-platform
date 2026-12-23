@@ -190,6 +190,8 @@ export const Dashboard = ({
     const unsubscribe = firestoreService.listenChatSession(currentUser.uid, activeSession.id, (remoteSession) => {
       setActiveSession(previous => {
         if (!previous || previous.id !== remoteSession.id) return previous;
+        // Never let a stale Firestore snapshot overwrite an active local generation or image edit
+        if (previous.pending === true || previous.generationState === 'generating') return previous;
         const localCount = Array.isArray(previous.messages) ? previous.messages.length : 0;
         const remoteCount = Array.isArray(remoteSession.messages) ? remoteSession.messages.length : 0;
         if (Number(remoteSession.updatedAt || 0) > Number(previous.updatedAt || 0) || remoteCount > localCount) {

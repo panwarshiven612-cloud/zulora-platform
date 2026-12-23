@@ -113,7 +113,11 @@ async function callGeminiSwarm({
   signal,
   onChunk
 }) {
-  const candidates = apiKeyPool.candidates('gemini', { includeCooling: true });
+  const taskStartIdx = apiKeyPool.allocateTaskSlot('gemini', { includeCooling: true });
+  const candidates = apiKeyPool.candidates('gemini', {
+    includeCooling: true,
+    preferredStartIndex: taskStartIdx >= 0 ? taskStartIdx : undefined
+  });
   const stream = typeof onChunk === 'function';
   let carriedPartial = '';
   let carriedPromptTokens = 0;

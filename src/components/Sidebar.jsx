@@ -79,22 +79,26 @@ export const Sidebar = ({
   useEffect(() => {
     if (!currentUser) return undefined;
     let active = true;
+    let lastFetchAt = 0;
     const refresh = async (event) => {
       if (event?.detail && Number.isFinite(Number(event.detail.usedTokens))) {
         setServerUsage(prev => ({ ...(prev || {}), ...event.detail }));
       }
+      const nowMs = Date.now();
+      if (event && nowMs - lastFetchAt < 2_500) return;
+      lastFetchAt = nowMs;
       const value = await requestLimits(currentUser);
       if (active && value) setServerUsage(value);
     };
     refresh();
     window.addEventListener('zulora-usage-updated', refresh);
-    const interval = window.setInterval(refresh, 15_000);
+    const interval = window.setInterval(() => refresh(), 20_000);
     return () => {
       active = false;
       window.removeEventListener('zulora-usage-updated', refresh);
       window.clearInterval(interval);
     };
-  }, [currentUser, safeUsage.tokenUsed, safeUsage.chatCount]);
+  }, [currentUser?.uid]);
 
   // Real-time cross-device chat session sync via Firestore onSnapshot
   useEffect(() => {

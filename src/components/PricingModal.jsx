@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { TIERS } from '../services/firestoreService';
-import { collection, addDoc } from 'firebase/firestore';
+import { collection, addDoc, doc, setDoc } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import {
   isAndroidNativeApp,
@@ -89,42 +89,70 @@ export const PricingModal = ({ isOpen, onClose }) => {
     setSubmittingUtr(true);
     try {
       const token = await currentUser.getIdToken();
-      const response = await fetch('/api/payments/utr', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ 
-          utr: transactionId,
-          mobileNumber: phone,
-          plan: selectedPayment.plan,
-          amount: selectedPayment.amount,
-          email: currentUser.email || '',
-          userId: currentUser.uid || ''
-        })
-      });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || 'Could not verify this transaction.');
+      const payload = {
+        utr: transactionId,
+        mobileNumber: phone,
+        plan: selectedPayment.plan,
+        amount: selectedPayment.amount,
+        email: currentUser.email || '',
+        userId: currentUser.uid || '',
+        uid: currentUser.uid || '',
+        status: 'pending',
+        createdAt: Date.now()
+      };
 
+      let recordedOnServer = false;
+      let serverError = null;
       try {
-        await addDoc(collection(db, 'transactions'), {
-          utr: transactionId,
-          mobileNumber: phone,
-          plan: selectedPayment.plan,
-          amount: selectedPayment.amount,
-          email: currentUser.email || '',
-          userId: currentUser.uid || '',
-          status: 'pending',
-          createdAt: Date.now()
+        const response = await fetch('/api/payments/utr', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify(payload)
         });
-      } catch (clientErr) {
-        // non-blocking fallback
+        const rawText = await response.text().catch(() => '');
+        let result = {};
+        if (rawText) {
+          try { result = JSON.parse(rawText); }
+          catch { result = { error: rawText.slice(0, 180) }; }
+        }
+        if (response.ok) {
+          recordedOnServer = true;
+        } else if (response.status === 400 || response.status === 401 || response.status === 409) {
+          throw new Error(result.error || (response.status === 409 ? 'This 12-digit UTR has already been submitted.' : 'Please sign in and enter a valid 12-digit UTR.'));
+        } else {
+          serverError = new Error(result.error || `Payment API returned HTTP ${response.status}.`);
+        }
+      } catch (err) {
+        if (/already been submitted|already active|valid 12-digit|Sign in/i.test(String(err?.message || ''))) {
+          throw err;
+        }
+        serverError = err;
+      }
+
+      if (!recordedOnServer) {
+        try {
+          await Promise.all([
+            setDoc(doc(db, 'utr_requests', transactionId), payload, { merge: false }),
+            addDoc(collection(db, 'transactions'), payload)
+          ]);
+        } catch (clientErr) {
+          const code = String(clientErr?.code || '');
+          if (code.includes('already-exists') || code.includes('ALREADY_EXISTS')) {
+            throw new Error('This 12-digit UTR has already been submitted.');
+          }
+          throw new Error(
+            serverError?.message ||
+            'Could not save your Pro upgrade request right now. Please retry or send your 12-digit UTR on WhatsApp (+91 6395211325).'
+          );
+        }
       }
 
       await refreshProfile();
       setUtr('');
       setMobileNumber('');
-      setUtrMessage(`UTR recorded for ${selectedPayment.plan}. Our admin team will verify and activate your plan shortly.`);
+      setUtrMessage(`UTR ${transactionId} recorded for ${selectedPayment.plan} (₹${selectedPayment.amount}). Admin approval will activate your plan shortly.`);
     } catch (error) {
-      setUtrError(error.message || 'Could not verify this transaction.');
+      setUtrError(error.message || 'Could not submit this 12-digit UTR. Please retry.');
     } finally {
       setSubmittingUtr(false);
     }

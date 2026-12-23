@@ -392,14 +392,25 @@ export const AuthProvider = ({ children }) => {
 
     // Live Firestore snapshot so Admin Pro approval & token updates appear immediately without reload
     const userDocRef = doc(db, 'users', currentUser.uid);
+    let lastSnapshotSig = '';
     const unsubscribeDoc = onSnapshot(
       userDocRef,
       snap => {
         if (!snap.exists()) return;
         const remote = snap.data() || {};
+        const sig = JSON.stringify([
+          remote.planTier || '',
+          remote.tier || '',
+          Boolean(remote.isPro),
+          Number(remote.usage?.tokenUsed) || 0,
+          Number(remote.usage?.chatCount) || 0,
+          Number(remote.planUpdatedAt) || 0
+        ]);
+        const changed = sig !== lastSnapshotSig;
+        lastSnapshotSig = sig;
         setUserProfile(previous => {
           const base = previous || createFallbackProfile(currentUser.uid, currentUser);
-          const merged = {
+          return {
             ...base,
             ...remote,
             uid: currentUser.uid,
@@ -409,9 +420,10 @@ export const AuthProvider = ({ children }) => {
               tokenUsed: Math.max(Number(base.usage?.tokenUsed) || 0, Number(remote.usage?.tokenUsed) || 0)
             }
           };
-          return merged;
         });
-        window.dispatchEvent(new CustomEvent('zulora-usage-updated'));
+        if (changed) {
+          window.dispatchEvent(new CustomEvent('zulora-usage-updated'));
+        }
       },
       () => { /* ignore transient offline errors */ }
     );

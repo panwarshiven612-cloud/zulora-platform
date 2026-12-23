@@ -813,7 +813,11 @@ export async function runBackendModelForGateway(ctx, onChunk) {
   if (ctx.spec?.backendProvider === 'groq') {
     return runGroqGateway(ctx, onChunk);
   }
-  const candidates = apiKeyPool.candidates('gemini', { includeCooling: true });
+  const taskStartIdx = apiKeyPool.allocateTaskSlot('gemini', { includeCooling: true });
+  const candidates = apiKeyPool.candidates('gemini', {
+    includeCooling: true,
+    preferredStartIndex: taskStartIdx >= 0 ? taskStartIdx : undefined
+  });
   const stream = Boolean(onChunk);
 
   const extractChunkText = parts =>
